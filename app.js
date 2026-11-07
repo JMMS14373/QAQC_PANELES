@@ -8,7 +8,7 @@
      este número Y el CACHE_NAME de sw.js -- así cada registro queda marcado con la
      versión con la que se capturó, y los celulares con una versión vieja reciben
      el aviso de actualización. Formato: mayor.menor.corrección */
-  const APP_VERSION = "3.4.0";
+  const APP_VERSION = "3.5.6";
 
   const GRUPOS = window.__QAQC_GRUPOS__;                 // [{es,zh,items:[{es,zh},...],nota?}, ...]
   const MASTER_DEFAULT = window.__QAQC_MASTER_DEFAULT__;  // {PANELES:[...], ...}
@@ -474,6 +474,16 @@
     headerState.id = genId();
     document.getElementById("idRegistroVal").textContent = headerState.id;
 
+    // v3.5.3: el Turno se preselecciona según la hora del celular (06:00-17:59 Día, 18:00-05:59 Noche).
+    // Antes quedaba siempre en "Día": un registro de noche guardado así nacía con la firma vencida.
+    const turnoEl = wrap.querySelector('[data-key="turno"]');
+    if (turnoEl){
+      const h = new Date().getHours();
+      const quiereNoche = (h >= 18 || h < 6);
+      const opt = [...turnoEl.options].find(o => quiereNoche ? turnoEsNoche(o.value) : (!turnoEsNoche(o.value) && /d[ií]a|day/i.test(stripAccents(o.value))));
+      if (opt){ turnoEl.value = opt.value; headerState.turno = opt.value; }
+    }
+
     // v3.3: Semana y Mes productivo según la fecha (se recalculan al cambiar la fecha)
     const fechaEl = wrap.querySelector('[data-key="fecha"]');
     if (fechaEl) fechaEl.addEventListener("change", refreshSemana);
@@ -680,6 +690,13 @@
     const paused = stepCounterActive && stepSetupOK && !stepListening;
     resumeBtn.hidden = !paused;
     pausedBadge.hidden = !paused;
+    // v3.5.6: en pausa se puede reanudar (mismo punto) o empezar desde un punto nuevo
+    const newRefBtn = document.getElementById("btnStepNewRef");
+    if (newRefBtn) newRefBtn.hidden = !paused;
+    const contando = stepCounterActive && stepListening;
+    const rs = document.getElementById("stepRefSelect"), ro = document.getElementById("stepRefOtro");
+    if (rs) rs.disabled = contando;
+    if (ro) ro.disabled = contando;
     // v3.4
     const calibrando = stepMode === "calibracion";
     const startBtn = document.getElementById("btnStepStart");
@@ -717,15 +734,16 @@
       pill = document.createElement("div");
       pill.id = "stepPill"; pill.className = "step-pill";
       pill.addEventListener("click", () => {
-        if (stepCounterActive && stepSetupOK && !stepListening) resumeStepCounter();
-        else document.getElementById("stepCounterCard").scrollIntoView({behavior:"smooth", block:"center"});
+        // v3.5.6: lleva al punto de referencia, con Reanudar y Nuevo punto a la vista
+        const anchor = document.getElementById("stepRefSelect") || document.getElementById("stepCounterCard");
+        anchor.scrollIntoView({behavior:"smooth", block:"center"});
       });
       document.body.appendChild(pill);
     }
     const enNuevo = document.body.getAttribute("data-local-tab") === "nuevo";
     pill.hidden = !(stepCounterActive || calibrando) || !enNuevo;
     pill.classList.toggle("pausa", paused);
-    pill.textContent = paused ? "📍 EN PAUSA · toca para reanudar / 暂停·点击继续"
+    pill.textContent = paused ? "📍 EN PAUSA · toca para reanudar o elegir nuevo punto / 暂停·点击继续或新参考点"
       : calibrando ? "📍 " + stepCalib.pasos + " pasos (calibrando)"
       : "📍 " + stepCount + " pasos ≈ " + fmtDist(stepCount) + " m" + (stepDudosoNow ? " ⚠" : "");
   }
@@ -819,11 +837,13 @@
     stepCalib = {pasos: 0, t0: null, t1: null};
     stepMode = "calibracion";
     window.addEventListener("devicemotion", handleDeviceMotion);
+    stepHiddenAt = null; stepWakeOn();   // v3.5.5
     updateStepCounterUI();
     toast("Camina " + m + " m a tu paso normal y toca Terminar al llegar / 行走" + m + "米后点击结束");
   }
   function calibEnd(){
     window.removeEventListener("devicemotion", handleDeviceMotion);
+    if (!stepCounterActive) stepWakeOff();   // v3.5.5
     const c = stepCalib || {pasos: 0}; stepCalib = null; stepMode = null;
     const cfg = PASOS_CFG;
     const m = parseFloat(document.getElementById("stepCalibMetros").value);
@@ -891,6 +911,9 @@
     stepSetupOK = true;
     window.addEventListener("devicemotion", handleDeviceMotion);
     stepListening = true;
+    stepInterrupciones = 0; stepSegPerdidos = 0; stepHiddenAt = null;   // v3.5.5
+    stepSegRef = stepRefActual();                                       // v3.5.6
+    stepWakeOn();                                                       // v3.5.5
     updateStepCounterUI();
     const debugRow = document.getElementById("stepDebugRow");
     const debugThreshold = document.getElementById("stepDebugThreshold");
@@ -905,6 +928,7 @@
   function stopStepCounter(){
     stepCounterActive = false; stepListening = false; stepMode = null; stepDudosoNow = false;
     window.removeEventListener("devicemotion", handleDeviceMotion);
+    stepWakeOff(); stepHiddenAt = null;   // v3.5.5
     updateStepCounterUI();
     const debugRow = document.getElementById("stepDebugRow");
     if (debugRow) debugRow.hidden = true;
@@ -924,6 +948,27 @@
     updateStepCounterUI();
   }
 
+  // v3.5.6: desde la pausa (después de tomar una evidencia), empezar un tramo nuevo en 0
+  // desde el punto de referencia que el inspector elija en la lista de arriba.
+  function newRefStepCounter(){
+    if (!stepCounterActive || stepListening || !stepSetupOK) return;
+    const ref = stepRefActual();
+    if (ref === stepSegRef && !confirm("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a contar desde otro punto, cancela, elígelo en la lista de arriba y vuelve a tocar «Nuevo punto». ¿Empezar en 0 desde «" + ref + "» de todas formas?\n\n参考点未改变。是否仍从该点重新计数？")){
+      const sel = document.getElementById("stepRefSelect");
+      if (sel){ sel.scrollIntoView({behavior:"smooth", block:"center"}); sel.focus(); }
+      return;
+    }
+    stepCount = 0; stepBaseline = null; stepInPeak = false; stepPendingConfirm = false; stepLastTs = -1e9;
+    stepOverSince = null; stepPrevT = null; stepRecentTimes = []; stepVelAlerts = 0; stepDudosoNow = false; stepMode = "conteo";
+    stepInterrupciones = 0; stepSegPerdidos = 0; stepHiddenAt = null;
+    stepSegRef = ref;
+    window.addEventListener("devicemotion", handleDeviceMotion);
+    stepListening = true;
+    stepWakeOn();
+    updateStepCounterUI();
+    toast("Nuevo conteo desde: " + ref + " / 从新参考点开始计数");
+  }
+
   function resumeStepCounter(){
     if (!stepCounterActive || stepListening || !stepSetupOK) return;
     // se reinicia la línea base al reanudar -- la orientación/posición del
@@ -932,11 +977,91 @@
     stepOverSince = null; stepPrevT = null; stepRecentTimes = []; stepDudosoNow = false; stepMode = "conteo";
     window.addEventListener("devicemotion", handleDeviceMotion);
     stepListening = true;
+    stepWakeOn();   // v3.5.5
     updateStepCounterUI();
     toast("Conteo de pasos reanudado / 步数计数已继续");
   }
 
+  /* ============================================================
+     v3.5.5 · Pantalla encendida mientras se cuentan pasos
+     Con la pantalla apagada (o si el inspector sale de la app) el celular
+     congela la app y deja de entregar el sensor: ninguna app web puede contar
+     pasos así. Por eso:
+       1) mientras se cuenta o se calibra se pide mantener la pantalla encendida
+          (Screen Wake Lock: Chrome Android, Safari iPhone), y se vuelve a pedir
+          al regresar a la app;
+       2) si aun así se interrumpe, al volver se avisa cuánto tiempo se perdió y
+          las distancias tomadas después quedan marcadas como "conteo dudoso".
+     ============================================================ */
+  let stepWakeLock = null;
+  let stepSegRef = "";              // v3.5.6: punto de referencia del tramo que se está contando
+  let stepHiddenAt = null;          // cuándo se ocultó la app mientras contaba
+  let stepInterrupciones = 0;       // veces que el conteo se interrumpió
+  let stepSegPerdidos = 0;          // segundos sin contar por interrupciones
+  function stepWakeSupported(){ return !!(navigator.wakeLock && navigator.wakeLock.request); }
+  function stepContando(){ return (stepCounterActive && stepListening) || stepMode === "calibracion"; }
+  async function stepWakeOn(){
+    if (!stepWakeSupported() || stepWakeLock || document.visibilityState !== "visible") { stepWakeNote(); return; }
+    try {
+      stepWakeLock = await navigator.wakeLock.request("screen");
+      stepWakeLock.addEventListener("release", () => { stepWakeLock = null; stepWakeNote(); });
+    } catch(e){ stepWakeLock = null; }
+    stepWakeNote();
+  }
+  function stepWakeOff(){
+    if (stepWakeLock){ try{ stepWakeLock.release(); }catch(e){} stepWakeLock = null; }
+    stepWakeNote();
+  }
+  function stepWakeNote(){
+    const card = document.getElementById("stepCounterCard");
+    if (!card) return;
+    let n = document.getElementById("stepWakeNote");
+    if (!n){
+      n = document.createElement("div"); n.id = "stepWakeNote"; n.className = "step-counter-note";
+      // junto a los botones del contador (visible sin desplazarse), no al final de la tarjeta
+      const row = card.querySelector(".step-counter-row");
+      if (row) row.insertAdjacentElement("afterend", n); else card.appendChild(n);
+    }
+    const activo = stepCounterActive || stepMode === "calibracion";
+    n.hidden = !activo;
+    n.classList.toggle("perm-warn", activo && !stepWakeLock);
+    n.innerHTML = stepWakeLock
+      ? "🔆 Pantalla encendida mientras cuentas. No bloquees el celular ni cambies de app: con la pantalla apagada no se cuentan pasos.<span class=\"zh\">计数期间屏幕保持常亮。请勿锁屏或切换应用：熄屏时无法计步。</span>"
+      : "⚠ Este celular no permite mantener la pantalla encendida desde la app. Sube el apagado automático de pantalla a 5 min o más en Ajustes mientras inspeccionas: con la pantalla apagada no se cuentan pasos.<span class=\"zh\">此手机无法由应用保持屏幕常亮。请在设置中将自动锁屏调至5分钟以上：熄屏时无法计步。</span>";
+  }
+  function stepOnVisibility(){
+    if (document.visibilityState === "hidden"){
+      if (stepContando()) stepHiddenAt = Date.now();
+      return;
+    }
+    // volvió a la app
+    if (stepHiddenAt != null){
+      const seg = Math.round((Date.now() - stepHiddenAt) / 1000);
+      stepHiddenAt = null;
+      // el sensor estuvo detenido: reiniciar la línea base para no contar un pico falso
+      stepBaseline = null; stepInPeak = false; stepOverSince = null; stepPrevT = null; stepRecentTimes = [];
+      if (seg >= 3){
+        if (stepMode === "calibracion"){
+          window.removeEventListener("devicemotion", handleDeviceMotion);
+          stepCalib = null; stepMode = null; updateStepCounterUI();
+          showBlockingAlert("⚠ CALIBRACIÓN INTERRUMPIDA / 校准中断",
+            '<div style="font-size:13px">La pantalla se apagó o saliste de la app durante ' + seg + ' s y esos pasos no se contaron. <b>Repite la calibración</b> sin bloquear el celular.</div>'
+            + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD);margin-top:6px">屏幕熄灭或离开应用 ' + seg + ' 秒，期间未计步。请重新校准，期间不要锁屏。</div>');
+        } else {
+          stepInterrupciones++; stepSegPerdidos += seg;
+          const min = seg >= 60 ? Math.floor(seg/60) + " min " + (seg%60) + " s" : seg + " s";
+          showBlockingAlert("⚠ CONTEO DE PASOS INTERRUMPIDO / 计步中断",
+            '<div style="font-size:13px;margin-bottom:6px">La pantalla se apagó o saliste de la app durante <b>' + min + '</b>. Los pasos de ese tramo <b>no se contaron</b>: el contador sigue en ' + stepCount + ' pasos.</div>'
+            + '<div style="font-size:13px;margin-bottom:6px">Las distancias que tomes desde ahora quedan marcadas como <b>conteo dudoso</b>. Si conoces la distancia real, corrige los pasos a mano en el ítem, o reinicia el conteo desde un punto de referencia.</div>'
+            + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">屏幕熄灭或离开应用 ' + min + '，期间的步数未计入。此后记录的距离将标记为“计数可疑”。</div>');
+        }
+      }
+    }
+    if (stepContando() || stepCounterActive) stepWakeOn();
+  }
+
   function initStepCounter(){
+    document.addEventListener("visibilitychange", stepOnVisibility);   // v3.5.5
     const savedFactor = localStorage.getItem("qaqc_step_factor");
     if (savedFactor) document.getElementById("stepFactorInput").value = savedFactor;
     // v3.4: el factor manual se guarda para el INSPECTOR seleccionado (validado); sin
@@ -967,6 +1092,7 @@
     document.getElementById("btnStepStart").addEventListener("click", startStepCounter);
     document.getElementById("btnStepStop").addEventListener("click", stopStepCounter);
     document.getElementById("btnStepResume").addEventListener("click", resumeStepCounter);
+    { const nb = document.getElementById("btnStepNewRef"); if (nb) nb.addEventListener("click", newRefStepCounter); }   // v3.5.6
     updateStepCounterUI();
   }
 
@@ -1098,8 +1224,8 @@
           // inspector aún no corrigió el valor a mano.
           if (!state.stepsManual && (stepCounterActive || stepCount > 0)){
             state.steps = stepCount;
-            state.stepsRef = stepRefActual();          // v3.4
-            state.stepsDudoso = stepVelAlerts > 0;     // v3.4
+            state.stepsRef = stepSegRef || stepRefActual();          // v3.4 · v3.5.6: punto del tramo
+            state.stepsDudoso = stepVelAlerts > 0 || stepInterrupciones > 0;     // v3.4 · v3.5.5: también si hubo interrupción
             stepsInput.value = state.steps || "";
           }
           distRow.hidden = false;
@@ -1439,6 +1565,9 @@
      Render: firmas
      ============================================================ */
   const sigState = {}; // key -> {name, dataUrl, ts}
+  // v3.5.1: una firma solo es válida si la imagen tiene contenido. Un lienzo sin tamaño
+  // (preparado mientras estaba oculto) produce "data:," -- eso NO es una firma.
+  function firmaValida(sd){ return !!(sd && sd.dataUrl && sd.dataUrl.length > 100); }
   function buildSignatures(){
     const wrap = document.getElementById("sigGrid");
     wrap.innerHTML = SIGNERS.map(s => `
@@ -1451,6 +1580,15 @@
           <button type="button" class="sig-btn confirm" data-role="confirm">Confirmar</button>
         </div>
         <div class="sig-status" data-role="sigstatus">Sin firmar / 未签名</div>
+        ${s.key === "supervisor" ? `
+        <div class="sig-photo-row" data-role="photorow">
+          <input type="file" accept="image/*" capture="user" data-role="photoinput" style="display:none">
+          <button type="button" class="sig-btn sig-btn-photo" data-role="photobtn">📷 Foto de presencia <span style="opacity:.8;font-weight:500">/ 拍摄在场照片</span></button>
+          <div class="sig-photo-wrap" data-role="photowrap" hidden>
+            <img data-role="photoimg" style="width:100%;border-radius:8px;margin-top:6px;max-height:160px;object-fit:cover">
+            <button type="button" class="sig-btn" data-role="photoclear" style="margin-top:4px;width:100%">Quitar foto / 删除照片</button>
+          </div>
+        </div>` : ""}
       </div>
     `).join("");
 
@@ -1465,8 +1603,35 @@
         card.querySelector('[data-role="sigstatus"]').textContent = "Sin firmar / 未签名";
         card.querySelector('[data-role="sigstatus"]').classList.remove("done");
       });
+      // v3.5: foto de presencia del supervisor (cámara frontal, solo staff)
+      if (s.key === "supervisor"){
+        sigState[s.key].photo = "";
+        const photoInp  = card.querySelector('[data-role="photoinput"]');
+        const photoBtb  = card.querySelector('[data-role="photobtn"]');
+        const photoWrap = card.querySelector('[data-role="photowrap"]');
+        const photoImg  = card.querySelector('[data-role="photoimg"]');
+        photoBtb.addEventListener("click", () => photoInp.click());
+        photoInp.addEventListener("change", async () => {
+          if (!photoInp.files || !photoInp.files[0]) return;
+          try {
+            const url = await compressImage(photoInp.files[0], 600, 0.72);
+            sigState[s.key].photo = url;
+            photoImg.src = url;
+            photoWrap.hidden = false;
+            photoBtb.textContent = "📷 Cambiar foto / 重新拍摄";
+            toast("Foto de presencia guardada / 在场照片已保存");
+          } catch(e){ toast("No se pudo procesar la foto / 无法处理照片"); }
+          photoInp.value = "";
+        });
+        card.querySelector('[data-role="photoclear"]').addEventListener("click", () => {
+          sigState[s.key].photo = ""; photoImg.src = ""; photoWrap.hidden = true;
+          photoBtb.textContent = "📷 Foto de presencia / 拍摄在场照片";
+          toast("Foto eliminada / 照片已删除");
+        });
+      }
       card.querySelector('[data-role="confirm"]').addEventListener("click", () => {
         if (canvas.dataset.blank !== "false"){ toast("Dibuje la firma antes de confirmar"); return; }
+        if (!canvas.width || !canvas.height){ clearPad(canvas); fitPadNow(canvas); toast("No se capturó la firma, vuelva a firmar / 未捕获签名，请重新签名", 3500); return; }   // v3.5.1
         sigState[s.key].dataUrl = canvas.toDataURL("image/png");
         sigState[s.key].name = headerState[s.nameField] || "";
         sigState[s.key].ts = nowStamp();
@@ -1504,6 +1669,8 @@
       return {x: e.clientX - r.left, y: e.clientY - r.top};
     }
     canvas.addEventListener("pointerdown", e => {
+      // v3.5.1: si el lienzo se preparó mientras estaba oculto (0x0), se mide de nuevo al tocarlo
+      if ((!canvas.width || !canvas.height) && canvas.getBoundingClientRect().width > 0) fit();
       drawing = true; canvas.setPointerCapture(e.pointerId); last = pos(e); canvas.dataset.blank = "false";
     });
     canvas.addEventListener("pointermove", e => {
@@ -1514,6 +1681,17 @@
     });
     ["pointerup","pointerleave","pointercancel"].forEach(ev => canvas.addEventListener(ev, () => drawing = false));
     window.addEventListener("resize", () => { if (canvas.dataset.blank === "true") fit(); });
+  }
+  // v3.5.1: medir el lienzo con su tamaño visible actual (para lienzos preparados ocultos)
+  function fitPadNow(canvas){
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1,0,0,1,0,0); ctx.scale(ratio, ratio);
+    ctx.lineWidth = 2; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue("--ink");
   }
   function clearPad(canvas){
     const ctx = canvas.getContext("2d");
@@ -1555,7 +1733,7 @@
       capturedAt: nowStamp(),
       appVersion: APP_VERSION,
       pasos: (function(){ const fi = stepFactorInfo();   // v3.4: resumen del contador
-        return {referencia: stepRefActual(), factor: fi.f, origenFactor: fi.origen, total: stepCount, alertasVelocidad: stepVelAlerts}; })()
+        return {referencia: stepSegRef || stepRefActual(), factor: fi.f, origenFactor: fi.origen, total: stepCount, alertasVelocidad: stepVelAlerts, interrupciones: stepInterrupciones, segundosSinContar: stepSegPerdidos}; })()
     };
   }
 
@@ -1580,15 +1758,18 @@
     }).join("");
     // v3.2: la firma del operador es opcional -- no cuenta como "pendiente" ni vence,
     // pero si la ventana del turno sigue abierta se puede agregar desde "Completar firmas".
-    const unsignedSigners = SIGNERS.filter(s => !(rec.signatures[s.key] && rec.signatures[s.key].dataUrl));
+    const unsignedSigners = SIGNERS.filter(s => !firmaValida(rec.signatures[s.key]));   // v3.5.1
     const pendingSigners = unsignedSigners.filter(s => !s.optional);
     const sigWindowOpen = canCompleteSignatures(rec);
     const sigStrip = SIGNERS.map(s => {
       const sd = rec.signatures[s.key] || {};
-      const img = sd.dataUrl ? `<img src="${sd.dataUrl}">`
+      const img = firmaValida(sd) ? `<img src="${sd.dataUrl}">`
         : `<div style="width:120px;height:44px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:6px"></div>`;
       const optTxt = (!sd.dataUrl && s.optional) ? " · opcional / 可选" : "";
-      return `<div class="sigmini">${img}<div>${esc(s.es)}${sd.name ? " — " + esc(sd.name) : ""}${sd.ts ? " · " + esc(sd.ts) : ""}${optTxt}</div></div>`;
+      // v3.5: miniatura de foto de presencia del supervisor
+      const fotoSup = (s.key === "supervisor" && sd.photo)
+        ? `<img src="${sd.photo}" style="width:44px;height:44px;border-radius:6px;object-fit:cover;margin-left:4px" title="Foto presencia">` : "";
+      return `<div class="sigmini">${img}${fotoSup}<div>${esc(s.es)}${sd.name ? " — " + esc(sd.name) : ""}${sd.ts ? " · " + esc(sd.ts) : ""}${optTxt}</div></div>`;
     }).join("");
 
     return `<div class="record-card" data-record-id="${esc(rec.id)}">
@@ -1611,6 +1792,15 @@
             <span><b>Ítems:</b> ${rec.totals.cumple} cumple / ${rec.totals.noCumple} no cumple / ${rec.totals.na} n/a</span>
             <span><b>App:</b> ${rec.appVersion ? "v" + esc(rec.appVersion) : '<span class="pill na">anterior a v3.1 / 旧版本</span>'}</span>
           </div>
+          ${(pendingSigners.length && sigWindowOpen) ? (() => {
+            // v3.5.4: botón a la vista (antes solo estaba dentro de "Ver detalle"), con la hora límite del turno
+            const w = shiftWindowForRecord(rec.header);
+            const hasta = w ? (String(w.end.getDate()).padStart(2,"0") + "/" + String(w.end.getMonth()+1).padStart(2,"0") + " " + String(w.end.getHours()).padStart(2,"0") + ":" + String(w.end.getMinutes()).padStart(2,"0")) : "";
+            return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px">
+              <button type="button" class="btn btn-primary btn-sm" data-act="complete-sig" data-id="${esc(rec.id)}">✍️ Completar firmas: ${esc(pendingSigners.map(s => s.es.replace(/^Firma /,"")).join(", "))} <span style="opacity:.8;font-weight:500">/ 补签</span></button>
+              ${hasta ? `<span style="font-size:12px;color:var(--ink-soft)">hasta ${esc(hasta)} (fin del turno) / 截止 ${esc(hasta)}</span>` : ""}
+            </div>`;
+          })() : ""}
         </div>
       </div>
       <details><summary>Ver detalle de los ${GRUPOS.length} grupos y firmas / 查看${GRUPOS.length}个检查组和签名详情</summary>
@@ -1636,6 +1826,8 @@
     if (stepCounterActive) stopStepCounter();
     stepCount = 0; stepSetupOK = false; stepSensorOK = false;
     stepVelAlerts = 0; stepDudosoNow = false; stepRecentTimes = []; stepMode = null; stepCalib = null;   // v3.4
+    stepInterrupciones = 0; stepSegPerdidos = 0; stepHiddenAt = null; stepWakeOff();   // v3.5.5
+    stepSegRef = "";   // v3.5.6
     { const rs = document.getElementById("stepRefSelect"); if (rs){ rs.selectedIndex = 0; document.getElementById("stepRefOtro").value = ""; document.getElementById("stepRefOtro").hidden = true; } }
     updateStepCounterUI();
     const permNote = document.getElementById("stepCounterPermNote");
@@ -1682,15 +1874,26 @@
     }
 
     const unanswered = itemState.filter(s => !s.status).length;
-    if (unanswered > 0 && !confirm(`${unanswered} ítem(s) sin diligenciar. ¿Enviar de todas formas? / 还有 ${unanswered} 项未填写，仍要提交吗？`)) return;
+    if (unanswered > 0 && !confirm(`${unanswered} ítem(s) sin diligenciar. ¿Guardar de todas formas? / 还有 ${unanswered} 项未填写，仍要提交吗？`)) return;
 
+    // v3.5.3: si falta la firma del supervisor y el turno elegido ya terminó, avisar ANTES de guardar:
+    // después de guardar ya no se podría completar (la firma queda "vencida").
+    {
+      const faltan = SIGNERS.filter(s => !s.optional && !firmaValida(sigState[s.key]));
+      const winNow = shiftWindowForRecord(headerState);
+      if (faltan.length && winNow && new Date() > winNow.end){
+        if (!confirm("El turno elegido (" + (headerState.turno || "") + " del " + (headerState.fecha || "") + ") ya terminó: " +
+            faltan.map(s => s.es).join(", ") + " NO se podrá completar después.\n\nRevise Fecha y Turno, o firme ahora. ¿Guardar de todas formas?\n\n" +
+            "所选班次已结束，之后将无法补签。请检查日期和班次，或现在签名。仍要保存吗？")) return;
+      }
+    }
     const rec = collectRecord();
     warn.textContent = "";
     const recs = getRecords();
     recs.unshift(rec);
     setRecords(recs);
     // v3.2: la firma del supervisor/líder puede completarse después, dentro del turno (día/noche).
-    const supPend = SIGNERS.filter(s => !s.optional && !(rec.signatures[s.key] && rec.signatures[s.key].dataUrl));
+    const supPend = SIGNERS.filter(s => !s.optional && !firmaValida(rec.signatures[s.key]));   // v3.5.1
     const win = shiftWindowForRecord(rec.header);
     if (supPend.length && win){
       const hasta = win.end.getFullYear() + "-" + String(win.end.getMonth()+1).padStart(2,"0") + "-" + String(win.end.getDate()).padStart(2,"0")
@@ -1720,7 +1923,7 @@
       toast("El turno de este registro ya terminó -- no se puede firmar fuera de su ventana de tiempo / 该记录所属班次已结束，无法在时间窗口外签名", 4000);
       return;
     }
-    const pending = SIGNERS.filter(s => !(rec.signatures[s.key] && rec.signatures[s.key].dataUrl));
+    const pending = SIGNERS.filter(s => !firmaValida(rec.signatures[s.key]));   // v3.5.1
     if (!pending.length){ toast("Este registro ya tiene todas las firmas / 该记录已完成全部签名"); return; }
 
     completeSigRecordId = rec.id;
@@ -1737,27 +1940,74 @@
           <button type="button" class="sig-btn confirm" data-role="confirm">Confirmar</button>
         </div>
         <div class="sig-status" data-role="sigstatus">Sin firmar / 未签名</div>
+        ${s.key === "supervisor" ? `
+        <div class="sig-photo-row" data-role="photorow">
+          <input type="file" accept="image/*" capture="user" data-role="photoinput" style="display:none">
+          <button type="button" class="sig-btn sig-btn-photo" data-role="photobtn">📷 Foto de presencia <span style="opacity:.8;font-weight:500">/ 拍摄在场照片</span></button>
+          <div class="sig-photo-wrap" data-role="photowrap" hidden>
+            <img data-role="photoimg" style="width:100%;border-radius:8px;margin-top:6px;max-height:160px;object-fit:cover">
+            <button type="button" class="sig-btn" data-role="photoclear" style="margin-top:4px;width:100%">Quitar foto / 删除照片</button>
+          </div>
+        </div>` : ""}
       </div>
     `).join("");
 
+    // v3.5.1: la ventana se muestra ANTES de preparar los lienzos; si estuviera oculta,
+    // el lienzo queda en 0x0 y la firma del supervisor se guardaba vacía.
+    document.getElementById("sigModalBackdrop").hidden = false;
     pending.forEach(s => {
       const card = body.querySelector(`[data-signer="${s.key}"]`);
       const canvas = card.querySelector("canvas");
       setupPad(canvas);
+      requestAnimationFrame(() => { if (canvas.dataset.blank === "true") fitPadNow(canvas); });
       completeSigState[s.key] = {name:"", dataUrl:"", ts:""};
+      // v3.5.2: foto de presencia del supervisor también al completar la firma después.
+      // Si el registro ya trae una foto (tomada en el formulario), se muestra y se puede cambiar.
+      let fotoModal = "";
+      if (s.key === "supervisor"){
+        const prev = rec.signatures[s.key] || {};
+        const photoInp  = card.querySelector('[data-role="photoinput"]');
+        const photoBtn  = card.querySelector('[data-role="photobtn"]');
+        const photoWrap = card.querySelector('[data-role="photowrap"]');
+        const photoImg  = card.querySelector('[data-role="photoimg"]');
+        const pintar = () => {
+          completeSigState[s.key].photo = fotoModal;
+          if (fotoModal){ photoImg.src = fotoModal; photoWrap.hidden = false; photoBtn.textContent = "📷 Cambiar foto / 重新拍摄"; }
+          else { photoImg.src = ""; photoWrap.hidden = true; photoBtn.textContent = "📷 Foto de presencia / 拍摄在场照片"; }
+        };
+        fotoModal = prev.photo || "";
+        pintar();
+        card._pintarFoto = pintar;
+        photoBtn.addEventListener("click", () => photoInp.click());
+        photoInp.addEventListener("change", async () => {
+          if (!photoInp.files || !photoInp.files[0]) return;
+          try {
+            fotoModal = await compressImage(photoInp.files[0], 600, 0.72);
+            pintar();
+            toast("Foto de presencia guardada / 在场照片已保存");
+          } catch(e){ toast("No se pudo procesar la foto / 无法处理照片"); }
+          photoInp.value = "";
+        });
+        card.querySelector('[data-role="photoclear"]').addEventListener("click", () => {
+          fotoModal = ""; pintar(); toast("Foto eliminada / 照片已删除");
+        });
+      }
 
       card.querySelector('[data-role="clear"]').addEventListener("click", () => {
         clearPad(canvas); completeSigState[s.key] = {name:"", dataUrl:"", ts:""};
+        if (card._pintarFoto) card._pintarFoto();   // v3.5.2: limpiar la firma no borra la foto
         const st = card.querySelector('[data-role="sigstatus"]');
         st.textContent = "Sin firmar / 未签名"; st.classList.remove("done");
       });
       card.querySelector('[data-role="confirm"]').addEventListener("click", () => {
         if (canvas.dataset.blank !== "false"){ toast("Dibuje la firma antes de confirmar"); return; }
+        if (!canvas.width || !canvas.height){ clearPad(canvas); fitPadNow(canvas); toast("No se capturó la firma, vuelva a firmar / 未捕获签名，请重新签名", 3500); return; }   // v3.5.1
         completeSigState[s.key] = {
           name: rec.header[s.nameField] || "",
           dataUrl: canvas.toDataURL("image/png"),
           ts: nowStamp()
         };
+        if (card._pintarFoto) card._pintarFoto();   // v3.5.2: conservar la foto de presencia
         const st = card.querySelector('[data-role="sigstatus"]');
         st.textContent = "Firmado " + completeSigState[s.key].ts; st.classList.add("done");
         toast(s.es + " confirmada");
@@ -1780,12 +2030,18 @@
     if (e.target.id === "sigModalBackdrop") closeCompleteSignaturesModal();
   });
   document.getElementById("sigModalSave").addEventListener("click", () => {
-    const newlySigned = Object.keys(completeSigState).filter(k => completeSigState[k].dataUrl);
+    const newlySigned = Object.keys(completeSigState).filter(k => firmaValida(completeSigState[k]));   // v3.5.1
     if (!newlySigned.length){ toast("No hay firmas nuevas para guardar / 没有新的签名可保存"); return; }
     const recs = getRecords();
     const idx = recs.findIndex(r => r.id === completeSigRecordId);
     if (idx === -1){ toast("No se encontró el registro / 未找到该记录"); closeCompleteSignaturesModal(); return; }
-    newlySigned.forEach(k => { recs[idx].signatures[k] = completeSigState[k]; });
+    newlySigned.forEach(k => {
+      // v3.5.2: se une con lo que ya traía el registro, para no perder la foto de presencia
+      const prev = recs[idx].signatures[k] || {};
+      const nuevo = Object.assign({}, prev, completeSigState[k]);
+      if (k === "supervisor"){ nuevo.photo = completeSigState[k].photo || ""; }
+      recs[idx].signatures[k] = nuevo;
+    });
     setRecords(recs);
     renderArchive();
     toast(newlySigned.length + " firma(s) guardada(s) / 已保存签名");
@@ -2276,13 +2532,13 @@
         let zhLines = [];
         if (hasZh){ setZh(7.6); zhLines = doc.splitTextToSize(it.zh, CW-32); }
         let obsLines = [];
-        if (it.obs){ setEs(8); obsLines = doc.splitTextToSize("Obs / 备注: " + it.obs, CW-32); }
+        if (it.obs){ setEs(8); obsLines = doc.splitTextToSize("Obs: " + it.obs, CW-32); }
         let distLines = [];
         if (it.steps){ setEs(8); distLines = doc.splitTextToSize(it.stepsRef
-          ? `Distancia desde ${it.stepsRef} / 距参考点距离: ${it.steps} pasos ~= ${it.distanceM} m${it.stepsDudoso ? " (conteo dudoso / 计数可疑)" : ""}`
+          ? `Distancia desde ${it.stepsRef}: ${it.steps} pasos ~= ${it.distanceM} m${it.stepsDudoso ? " (conteo dudoso)" : ""}`
           : `Distancia desde el ingreso / 距入口距离: ${it.steps} pasos ~= ${it.distanceM} m`, CW-32); }
         let measLines = [];
-        if (it.measureCm){ setEs(8); measLines = doc.splitTextToSize(`Medida en la foto / 照片测量: ${it.measureLabel ? it.measureLabel + " " : ""}~= ${it.measureCm} cm`, CW-32); }
+        if (it.measureCm){ setEs(8); measLines = doc.splitTextToSize(`Medida en la foto: ${it.measureLabel ? it.measureLabel + " " : ""}~= ${it.measureCm} cm`, CW-32); }
 
         const textH = 3.8 + esLines.length*4.2 + zhLines.length*3.6 + (obsLines.length ? obsLines.length*3.8+1.5 : 0) + (distLines.length ? distLines.length*3.8+1.5 : 0) + (measLines.length ? measLines.length*3.8+1.5 : 0);
         // la foto se dibuja DEBAJO del texto (no al lado), así que su alto se suma, no se
@@ -2356,7 +2612,7 @@
       const nameLines = doc.splitTextToSize(s.es, sigW-6);
       doc.text(nameLines.slice(0,1), x+3, y+5.5);
       if (hasZh){ setZh(6.8); doc.setTextColor(140,148,155); doc.text(s.zh, x+3, y+9); }
-      if (sd.dataUrl){
+      if (firmaValida(sd)){   // v3.5.1
         try{ doc.addImage(sd.dataUrl, "PNG", x+3, y+11, sigW-6, 13.5); } catch(e){}
       } else {
         setEs(8); doc.setTextColor(190,195,199);
@@ -3019,7 +3275,7 @@
       bar.innerHTML = '<span>Nueva versión de la app disponible<br><span style="font-weight:500">新版本可用，请更新</span></span>'
         + '<button type="button" style="flex:none;border:0;border-radius:8px;padding:10px 14px;background:var(--paper,#0F1923);color:#fff;font-weight:700">Actualizar / 更新</button>';
       bar.querySelector("button").addEventListener("click", () => {
-        if (formHasData() && !confirm("Tienes un formulario sin enviar. Si actualizas ahora se perderá. ¿Actualizar de todas formas?\n\n有未提交的表单，现在更新会丢失。仍要更新吗？")) return;
+        if (formHasData() && !confirm("Tienes un formulario sin guardar. Si actualizas ahora se perderá. ¿Actualizar de todas formas?\n\n有未提交的表单，现在更新会丢失。仍要更新吗？")) return;
         location.reload();
       });
       document.body.appendChild(bar);

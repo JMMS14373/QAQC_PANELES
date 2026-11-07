@@ -416,6 +416,7 @@
         <button class="btn btn-primary btn-sm" id="btnStepStart" type="button">▶ Iniciar en el punto de referencia <span style="opacity:.8;font-weight:500">/ 从参考点开始</span></button>
         <button class="btn btn-ghost btn-sm" id="btnStepStop" type="button" hidden>Detener conteo <span style="opacity:.8;font-weight:500">/ 停止计数</span></button>
         <button class="btn btn-primary btn-sm" id="btnStepResume" type="button" hidden>▶ Reanudar conteo <span style="opacity:.8;font-weight:500">/ 继续计数</span></button>
+        <button class="btn btn-ghost btn-sm" id="btnStepNewRef" type="button" hidden>📍 Nuevo punto de referencia (desde 0) <span style="opacity:.8;font-weight:500">/ 新参考点</span></button>
         <div class="step-counter-display" id="stepCounterDisplay" hidden>
           <span class="step-num" id="stepCountVal">0</span><span class="step-lbl"> pasos / 步</span>
           <span class="step-dist" id="stepDistVal"></span>
@@ -445,7 +446,7 @@
         Sensibilidad del sensor -- pico reciente: <span id="stepDebugVal">0.0</span> (umbral actual: <span id="stepDebugThreshold"></span>)
         <span class="zh">传感器灵敏度 -- 最近峰值 / 当前阈值</span>
       </div>
-      <div class="step-counter-note" id="stepCounterNote">Funciona sin conexión (usa el sensor del teléfono, no internet). Elige el punto de referencia y presiona "Iniciar en el punto de referencia" parado en él; al tocar Cámara/Galería para documentar una condición, el conteo se PAUSA automáticamente (para no sumar pasos falsos por el manejo del teléfono al detenerte) y guarda en ese ítem los pasos recorridos hasta ese punto (siempre editable). Toca "Reanudar conteo" cuando retomes la caminata. Si el sensor no está disponible en tu dispositivo, puedes escribir el número de pasos a mano.<span class="zh">离线可用（使用手机传感器，不需要网络）。选择参考点，站在该点时点击"从参考点开始"；点击相机/相册记录条件证据时，计数会自动暂停（避免因停下操作手机而多算步数），并把当时的步数记录到该项（可随时编辑）。继续行走时点击"继续计数"。如果设备没有该传感器，也可以手动输入步数。</span></div>
+      <div class="step-counter-note" id="stepCounterNote">Funciona sin conexión (usa el sensor del teléfono, no internet). Elige el punto de referencia y presiona "Iniciar en el punto de referencia" parado en él; al tocar Cámara/Galería para documentar una condición, el conteo se PAUSA automáticamente (para no sumar pasos falsos por el manejo del teléfono al detenerte) y guarda en ese ítem los pasos recorridos hasta ese punto (siempre editable). Toca "Reanudar conteo" cuando retomes la caminata. O elige otro punto de referencia en la lista y toca "Nuevo punto de referencia" para contar desde 0 desde ahí. Si el sensor no está disponible en tu dispositivo, puedes escribir el número de pasos a mano.<span class="zh">离线可用（使用手机传感器，不需要网络）。选择参考点，站在该点时点击"从参考点开始"；点击相机/相册记录条件证据时，计数会自动暂停（避免因停下操作手机而多算步数），并把当时的步数记录到该项（可随时编辑）。继续行走时点击"继续计数"。如果设备没有该传感器，也可以手动输入步数。</span></div>
       <div class="step-counter-note" id="stepCounterPermNote" hidden></div>
     </div>
 
@@ -454,9 +455,10 @@
 
     <div class="section-title"><span>Firmas de validación</span><span class="zh">验证签名</span><span class="rule"></span></div>
     <div class="card sig-grid" id="sigGrid"></div>
+    <div id="sigNote" style="margin:0 16px 14px;padding:10px 12px;border-radius:8px;font-size:12px;background:var(--surface-2,#22313d);color:var(--ink-soft,#93A2AD)">✍️ Si el supervisor no está presente, <b>guarde el registro</b> igual: su firma se completa después en <b>Archivo → «Completar firmas»</b>, solo dentro del turno (día 06:00–17:59 · noche 18:00–05:59). La firma del operador es opcional.<span style="display:block;margin-top:3px">如主管不在场，可先保存记录；之后在“档案 → 补签”中补签（仅限本班次时间内）。</span></div>
 
     <div class="actionbar">
-      <button class="btn btn-primary" id="btnSubmit" type="button">Enviar registro <span style="opacity:.8;font-weight:500">/ 提交记录</span></button>
+      <button class="btn btn-primary" id="btnSubmit" type="button">Guardar registro <span style="opacity:.8;font-weight:500">/ 保存记录</span></button>
       <button class="btn btn-ghost" id="btnReset" type="button">Limpiar <span style="opacity:.8;font-weight:500">/ 清空</span></button>
       <span class="warn-text" id="submitWarn"></span>
     </div>
