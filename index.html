@@ -405,14 +405,29 @@
     <div class="section-title"><span>Datos generales</span><span class="zh">基本信息</span><span class="rule"></span></div>
     <div class="card field-grid" id="headerFields"></div>
 
-    <div class="section-title"><span>Contador de pasos (opcional)</span><span class="zh">步数计数器（可选）</span><span class="rule"></span></div>
+    <div class="section-title"><span>Distancia a la evidencia (opcional)</span><span class="zh">距离（可选）</span><span class="rule"></span></div>
     <div class="card step-counter-card" id="stepCounterCard">
       <div class="step-ref">
         <label for="stepRefSelect">Punto de referencia <span class="zh">参考点</span></label>
         <select id="stepRefSelect"></select>
         <input type="text" id="stepRefOtro" placeholder="Describe el punto (ej. Intersección acceso / crucero 0906) / 描述参考点" hidden>
       </div>
-      <div class="step-counter-row">
+      <!-- v3.6.0: distancia por LECTURA del contador de pasos del teléfono (igual que Inspección v4.12).
+           La app ya no cuenta pasos: funciona con la pantalla apagada. -->
+      <div class="step-ref">
+        <label for="stepLecturaIni">Lectura del contador de pasos del teléfono en este punto (Salud / Samsung Health / Google Fit) <span class="zh">此处手机计步器读数</span></label>
+        <input type="number" id="stepLecturaIni" min="0" step="1" inputmode="numeric" placeholder="Lectura inicial del contador / 初始读数">
+      </div>
+      <div class="step-counter-row" id="refRow">
+        <button class="btn btn-primary btn-sm" id="btnRefFijar" type="button">📍 Fijar punto de referencia <span style="opacity:.8;font-weight:500">/ 设定参考点</span></button>
+        <button class="btn btn-primary btn-sm" id="btnRefNuevo" type="button" hidden>↺ Nuevo punto de referencia <span style="opacity:.8;font-weight:500">/ 新参考点</span></button>
+        <button class="btn btn-ghost btn-sm" id="btnRefQuitar" type="button" hidden>Quitar referencia <span style="opacity:.8;font-weight:500">/ 取消参考点</span></button>
+        <div class="step-counter-display" id="refDisplay" hidden>
+          <span class="step-lbl">Lectura inicial / 初始读数:</span> <span class="step-num" id="refBaseVal"></span>
+          <span class="step-dist" id="refRefVal"></span>
+        </div>
+      </div>
+      <div class="step-counter-row" id="stepLegacyRow" style="display:none">
         <button class="btn btn-primary btn-sm" id="btnStepStart" type="button">▶ Iniciar en el punto de referencia <span style="opacity:.8;font-weight:500">/ 从参考点开始</span></button>
         <button class="btn btn-ghost btn-sm" id="btnStepStop" type="button" hidden>Detener conteo <span style="opacity:.8;font-weight:500">/ 停止计数</span></button>
         <button class="btn btn-primary btn-sm" id="btnStepResume" type="button" hidden>▶ Reanudar conteo <span style="opacity:.8;font-weight:500">/ 继续计数</span></button>
@@ -446,7 +461,7 @@
         Sensibilidad del sensor -- pico reciente: <span id="stepDebugVal">0.0</span> (umbral actual: <span id="stepDebugThreshold"></span>)
         <span class="zh">传感器灵敏度 -- 最近峰值 / 当前阈值</span>
       </div>
-      <div class="step-counter-note" id="stepCounterNote">Funciona sin conexión (usa el sensor del teléfono, no internet). Elige el punto de referencia y presiona "Iniciar en el punto de referencia" parado en él; al tocar Cámara/Galería para documentar una condición, el conteo se PAUSA automáticamente (para no sumar pasos falsos por el manejo del teléfono al detenerte) y guarda en ese ítem los pasos recorridos hasta ese punto (siempre editable). Toca "Reanudar conteo" cuando retomes la caminata. O elige otro punto de referencia en la lista y toca "Nuevo punto de referencia" para contar desde 0 desde ahí. Si el sensor no está disponible en tu dispositivo, puedes escribir el número de pasos a mano.<span class="zh">离线可用（使用手机传感器，不需要网络）。选择参考点，站在该点时点击"从参考点开始"；点击相机/相册记录条件证据时，计数会自动暂停（避免因停下操作手机而多算步数），并把当时的步数记录到该项（可随时编辑）。继续行走时点击"继续计数"。如果设备没有该传感器，也可以手动输入步数。</span></div>
+      <div class="step-counter-note" id="stepCounterNote">Opcional. Elige el punto de referencia, abre el contador de pasos del teléfono (Salud en iPhone, Samsung Health o Google Fit), escribe la lectura y toca «Fijar punto de referencia». En cada hallazgo, después de la foto, escribe la lectura del contador en ese sitio: la app calcula la distancia con tu largo de paso. Puedes caminar con la pantalla apagada. Para medir desde otro punto: elígelo en la lista, escribe la lectura ahí y toca «Nuevo punto de referencia».<span class="zh">可选。选择参考点，打开手机计步器（iPhone“健康”、Samsung Health 或 Google Fit），输入读数并点击“设定参考点”。每个发现拍照后输入该处的计步器读数，应用按步长计算距离。可熄屏行走。</span></div>
       <div class="step-counter-note" id="stepCounterPermNote" hidden></div>
     </div>
 
@@ -558,6 +573,25 @@
       <div class="modal-note" style="margin-right:auto; align-self:center;">Solo se guardan las firmas nuevas que confirmes aquí.<br>只保存在此处确认的新签名。</div>
       <button type="button" class="btn btn-ghost btn-sm" id="sigModalCancel">Cancelar</button>
       <button type="button" class="btn btn-primary btn-sm" id="sigModalSave">Guardar firmas</button>
+    </div>
+  </div>
+</div>
+
+<!-- v3.5.7: editar observaciones de los No cumple en oficina, dentro de la ventana del turno -->
+<div class="modal-backdrop" id="obsModalBackdrop" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <h3>Editar observaciones No cumple</h3>
+        <div class="zh">编辑不符合项备注</div>
+      </div>
+      <button type="button" class="modal-close" id="obsModalClose" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="modal-body" id="obsModalBody"></div>
+    <div class="modal-foot">
+      <div class="modal-note" style="margin-right:auto; align-self:center;">Solo cambia el texto de la observación. Se guarda la original y la hora del cambio.<br>仅修改备注文字，保留原始备注及修改时间。</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="obsModalCancel">Cancelar</button>
+      <button type="button" class="btn btn-primary btn-sm" id="obsModalSave">Guardar cambios</button>
     </div>
   </div>
 </div>

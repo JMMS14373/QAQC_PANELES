@@ -8,7 +8,7 @@
      este número Y el CACHE_NAME de sw.js -- así cada registro queda marcado con la
      versión con la que se capturó, y los celulares con una versión vieja reciben
      el aviso de actualización. Formato: mayor.menor.corrección */
-  const APP_VERSION = "3.5.6";
+  const APP_VERSION = "3.6.0";
 
   const GRUPOS = window.__QAQC_GRUPOS__;                 // [{es,zh,items:[{es,zh},...],nota?}, ...]
   const MASTER_DEFAULT = window.__QAQC_MASTER_DEFAULT__;  // {PANELES:[...], ...}
@@ -1082,7 +1082,7 @@
       + '<option value="__otro">Otro (escribir) / 其他…</option>';
     refSel.addEventListener("change", () => {
       document.getElementById("stepRefOtro").hidden = refSel.value !== "__otro";
-      if (stepCount > 0) toast("Nuevo punto: toca 'Nuevo conteo' al pararte en él / 新参考点");
+      if (REF.activo) toast("Nuevo punto: escribe la lectura ahí y toca «Nuevo punto de referencia» / 新参考点");   // v3.6.0
     });
     document.getElementById("btnCalibStart").addEventListener("click", calibStart);
     document.getElementById("btnCalibEnd").addEventListener("click", calibEnd);
@@ -1094,6 +1094,99 @@
     document.getElementById("btnStepResume").addEventListener("click", resumeStepCounter);
     { const nb = document.getElementById("btnStepNewRef"); if (nb) nb.addEventListener("click", newRefStepCounter); }   // v3.5.6
     updateStepCounterUI();
+  }
+
+  /* ============================================================
+     v3.6.0 · Distancia por LECTURA del contador de pasos del teléfono
+     (igual que Inspección v4.12). La app ya no cuenta pasos: en iPhone el
+     sensor se congela con la pantalla apagada. El inspector fija un punto de
+     referencia con la lectura del contador del teléfono (Salud / Samsung
+     Health / Google Fit) y en cada hallazgo anota la lectura de ese sitio.
+     Distancia = (lectura - lectura inicial) x largo de paso del inspector.
+     Opcional: solo avisos, nunca bloquea el guardado.
+     ============================================================ */
+  const REF = {activo:false, base:null, ultima:null, serie:0, series:[], ref:""};
+  const REF_TRAMO_MAX_M = 300;   // tramo mayor a esto: aviso "revisa la lectura"
+  function leerLectura(v){
+    const n = parseInt(String(v == null ? "" : v).replace(/[^0-9]/g, ""), 10);
+    return (n >= 0) ? n : NaN;
+  }
+  function refUI(){
+    const fijar = document.getElementById("btnRefFijar");
+    if (!fijar) return;
+    fijar.hidden = REF.activo;
+    document.getElementById("btnRefNuevo").hidden = !REF.activo;
+    document.getElementById("btnRefQuitar").hidden = !REF.activo;
+    document.getElementById("refDisplay").hidden = !REF.activo;
+    document.getElementById("refBaseVal").textContent = REF.base == null ? "" : String(REF.base);
+    document.getElementById("refRefVal").textContent = REF.activo ? "· desde " + REF.ref : "";
+    const li = document.getElementById("stepLecturaIni");
+    if (li) li.placeholder = REF.activo ? "Lectura en el nuevo punto / 新参考点读数" : "Lectura inicial del contador / 初始读数";
+  }
+  function refFijar(nuevo){
+    if (stepMode === "calibracion"){ toast("Termina primero la calibración / 请先完成校准"); return; }
+    const li = document.getElementById("stepLecturaIni");
+    const lec = leerLectura(li && li.value);
+    if (isNaN(lec)){
+      toast("Escribe la lectura del contador de pasos del teléfono en este punto / 请输入此处计步器读数", 3500);
+      if (li){ li.scrollIntoView({behavior:"smooth", block:"center"}); li.focus(); }
+      return;
+    }
+    const ref = stepRefActual();
+    if (nuevo && ref === REF.ref && !confirm("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a medir desde otro punto, cancela y elígelo en la lista. ¿Usar «" + ref + "» de todas formas con la nueva lectura?\n\n参考点未改变，是否仍使用？")){
+      const sel = document.getElementById("stepRefSelect"); if (sel){ sel.scrollIntoView({behavior:"smooth", block:"center"}); sel.focus(); }
+      return;
+    }
+    REF.base = lec; REF.ultima = lec; REF.ref = ref; REF.activo = true;
+    REF.serie++; REF.series.push({n: REF.serie, ref, base: lec, ts: nowStamp()});
+    stepSegRef = ref;
+    if (li) li.value = "";
+    refUI(); programarBorrador();
+    toast("Punto de referencia: " + ref + " · lectura inicial " + lec + " / 参考点已设定");
+  }
+  function refQuitar(){
+    if (!REF.activo) return;
+    REF.activo = false; REF.base = null; REF.ultima = null; REF.ref = "";
+    refUI(); programarBorrador();
+    toast("Referencia quitada. Los hallazgos ya anotados conservan su distancia / 已取消参考点");
+  }
+  function refReset(){
+    REF.activo = false; REF.base = null; REF.ultima = null; REF.serie = 0; REF.series = []; REF.ref = "";
+    const li = document.getElementById("stepLecturaIni"); if (li) li.value = "";
+    refUI();
+  }
+  // El inspector escribe la lectura del contador en el hallazgo. El hallazgo queda atado
+  // al punto de referencia vigente cuando se anota su primera lectura.
+  function aplicarLectura(state, val){
+    const L = leerLectura(val);
+    state.stepsAviso = ""; state.stepsManual = true; state.stepsDudoso = false;
+    if (!(L > 0)){
+      state.lectura = 0; state.steps = 0; state.stepsBase = null; state.stepsRef = ""; state.stepsSerie = 0;
+      return;
+    }
+    state.lectura = L;
+    if (state.stepsBase == null && REF.activo){ state.stepsBase = REF.base; state.stepsRef = REF.ref; state.stepsSerie = REF.serie; }
+    if (state.stepsBase == null){
+      state.steps = 0; state.stepsAviso = "fija primero el punto de referencia / 请先设定参考点";
+      return;
+    }
+    const n = L - state.stepsBase;
+    if (n <= 0){
+      state.steps = 0;
+      state.stepsAviso = "lectura menor que la inicial (" + state.stepsBase + "); ¿el contador se reinició a medianoche? Fija un nuevo punto de referencia";
+      return;
+    }
+    state.steps = n;
+    if (REF.activo && state.stepsSerie === REF.serie){
+      if (REF.ultima != null && L < REF.ultima) state.stepsAviso = "menor que la lectura anterior (" + REF.ultima + ")";
+      else REF.ultima = L;
+    }
+  }
+  function initRef(){
+    document.getElementById("btnRefFijar").addEventListener("click", () => refFijar(false));
+    document.getElementById("btnRefNuevo").addEventListener("click", () => refFijar(true));
+    document.getElementById("btnRefQuitar").addEventListener("click", refQuitar);
+    refUI();
   }
 
   /* ============================================================
@@ -1134,8 +1227,8 @@
               <input type="file" accept="image/*" hidden data-role="galleryinput">
             </div>
             <div class="dist-row" data-role="distrow" hidden>
-              <label>📍 Pasos desde el ingreso <span class="zh">距入口步数</span></label>
-              <input type="number" min="0" step="1" inputmode="numeric" placeholder="0" data-role="stepsinput">
+              <label>📍 Lectura del contador del teléfono <span class="zh">计步器读数</span></label>
+              <input type="number" min="0" step="1" inputmode="numeric" placeholder="lectura" data-role="stepsinput">
               <span class="dist-m" data-role="distm"></span>
             </div>
             <div class="measure-row" data-role="measurerow" hidden>
@@ -1184,15 +1277,25 @@
       const stepsInput = row.querySelector('[data-role="stepsinput"]');
       const distM = row.querySelector('[data-role="distm"]');
       function refreshDistDisplay(){
-        distM.textContent = state.steps ? "≈ " + fmtDist(state.steps) + " m desde " + (state.stepsRef || stepRefActual()) + (state.stepsDudoso ? " ⚠ dudoso" : "") : "";
+        // v3.6.0: distancia a partir de la lectura del contador del teléfono
+        let txt = "", warn = false;
+        if (state.steps > 0){
+          const m = +fmtDist(state.steps);
+          txt = "≈ " + m + " m desde " + (state.stepsRef || "punto de referencia") + " (" + state.steps + " pasos)";
+          if (m > REF_TRAMO_MAX_M){ txt += " ⚠ tramo muy largo, revisa la lectura"; warn = true; }
+          if (state.stepsDudoso) { txt += " ⚠ dudoso"; warn = true; }
+        }
+        if (state.stepsAviso){ txt += (txt ? " " : "") + "⚠ " + state.stepsAviso; warn = true; }
+        if (!txt && !state.lectura && !REF.activo) txt = "opcional: fija el punto de referencia arriba";
+        distM.textContent = txt;
+        distM.style.color = warn ? "var(--bad-ink)" : "";
+        if (document.activeElement !== stepsInput) stepsInput.value = state.lectura || "";
         updateThumbCaption(row, state);
       }
       stepsInput.addEventListener("input", () => {
-        state.steps = parseInt(stepsInput.value, 10) || 0;
-        state.stepsManual = true;
-        state.stepsRef = state.stepsRef || stepRefActual();   // v3.4
-        state.stepsDudoso = false;                            // corregido a mano por el inspector
+        aplicarLectura(state, stepsInput.value);   // v3.6.0
         refreshDistDisplay();
+        programarBorrador();
       });
       row.addEventListener("qaqc:refreshdist", refreshDistDisplay);
 
@@ -1715,6 +1818,7 @@
         const distanceM = s.steps ? +(s.steps * getCalibrationFactor()).toFixed(1) : null;
         return {es: it.es, zh: it.zh, status:s.status, obs:s.obs, photo:s.photo, steps:s.steps||0, distanceM,
                 stepsRef: s.steps ? (s.stepsRef || "") : "", stepsDudoso: !!(s.steps && s.stepsDudoso),
+                lectura: s.lectura || 0, lecturaBase: (s.lectura && s.stepsBase != null) ? s.stepsBase : null, stepsAviso: s.stepsAviso || "",   // v3.6.0
                 measureCm: s.measureCm || null, measureLabel: s.measureLabel || ""};
       })
     }));
@@ -1733,7 +1837,8 @@
       capturedAt: nowStamp(),
       appVersion: APP_VERSION,
       pasos: (function(){ const fi = stepFactorInfo();   // v3.4: resumen del contador
-        return {referencia: stepSegRef || stepRefActual(), factor: fi.f, origenFactor: fi.origen, total: stepCount, alertasVelocidad: stepVelAlerts, interrupciones: stepInterrupciones, segundosSinContar: stepSegPerdidos}; })()
+        return {modo: "lectura", referencia: REF.ref || stepSegRef || stepRefActual(), factor: fi.f, origenFactor: fi.origen, total: stepCount, alertasVelocidad: stepVelAlerts, interrupciones: stepInterrupciones, segundosSinContar: stepSegPerdidos,
+                lecturaInicial: REF.base, series: REF.series.slice()}; })()
     };
   }
 
@@ -1747,7 +1852,7 @@
         const pillTxt = it.status || "—";
         const distCaption = it.photo && it.steps ? `<div class="thumb-caption">📍≈${it.distanceM}m</div>` : "";
         const img = it.photo ? `<div class="detail-img-wrap">${distCaption}<img src="${it.photo}" alt="evidencia"></div>` : "";
-        const obs = it.obs ? `<span class="dobs">${esc(it.obs)}</span>` : "";
+        const obs = it.obs ? `<span class="dobs">${esc(it.obs)}${it.obsEditadaTs ? ` <span style="font-size:11px;opacity:.75">· ✏️ editada en oficina ${esc(it.obsEditadaTs)}</span>` : ""}</span>` : "";
         const dist = it.steps ? (it.stepsRef
           ? `<span class="dobs">📍 ${it.steps} pasos ≈ ${it.distanceM} m desde ${esc(it.stepsRef)} / 距参考点约${it.distanceM}米${it.stepsDudoso ? " ⚠ conteo dudoso / 计数可疑" : ""}</span>`
           : `<span class="dobs">📍 ${it.steps} pasos ≈ ${it.distanceM} m desde el ingreso / 距入口约${it.distanceM}米</span>`) : "";
@@ -1801,6 +1906,15 @@
               ${hasta ? `<span style="font-size:12px;color:var(--ink-soft)">hasta ${esc(hasta)} (fin del turno) / 截止 ${esc(hasta)}</span>` : ""}
             </div>`;
           })() : ""}
+          ${(sigWindowOpen && rec.totals && rec.totals.noCumple > 0) ? (() => {
+            // v3.5.7: editar en oficina las observaciones de los No cumple, en la misma ventana del turno
+            const w = shiftWindowForRecord(rec.header);
+            const hasta = w ? (String(w.end.getDate()).padStart(2,"0") + "/" + String(w.end.getMonth()+1).padStart(2,"0") + " " + String(w.end.getHours()).padStart(2,"0") + ":" + String(w.end.getMinutes()).padStart(2,"0")) : "";
+            return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px">
+              <button type="button" class="btn btn-ghost btn-sm" data-act="edit-obs" data-id="${esc(rec.id)}">✏️ Editar observaciones No cumple (${rec.totals.noCumple}) <span style="opacity:.8;font-weight:500">/ 编辑备注</span></button>
+              ${(!pendingSigners.length && hasta) ? `<span style="font-size:12px;color:var(--ink-soft)">hasta ${esc(hasta)} (fin del turno)</span>` : ""}
+            </div>`;
+          })() : ""}
         </div>
       </div>
       <details><summary>Ver detalle de los ${GRUPOS.length} grupos y firmas / 查看${GRUPOS.length}个检查组和签名详情</summary>
@@ -1821,13 +1935,15 @@
   }
 
   function resetForm(){
-    itemState.forEach(s => { s.status=""; s.obs=""; s.photo=""; s.steps=0; s.stepsManual=false; s.stepsRef=""; s.stepsDudoso=false; s.measureCm=null; s.measureLabel=""; });
+    itemState.forEach(s => { s.status=""; s.obs=""; s.photo=""; s.steps=0; s.stepsManual=false; s.stepsRef=""; s.stepsDudoso=false; s.measureCm=null; s.measureLabel=""; s.lectura=0; s.stepsBase=null; s.stepsSerie=0; s.stepsAviso=""; });
+    borrarBorrador();   // v3.6.0
     closeMeasureModal();
     if (stepCounterActive) stopStepCounter();
     stepCount = 0; stepSetupOK = false; stepSensorOK = false;
     stepVelAlerts = 0; stepDudosoNow = false; stepRecentTimes = []; stepMode = null; stepCalib = null;   // v3.4
     stepInterrupciones = 0; stepSegPerdidos = 0; stepHiddenAt = null; stepWakeOff();   // v3.5.5
     stepSegRef = "";   // v3.5.6
+    refReset();        // v3.6.0
     { const rs = document.getElementById("stepRefSelect"); if (rs){ rs.selectedIndex = 0; document.getElementById("stepRefOtro").value = ""; document.getElementById("stepRefOtro").hidden = true; } }
     updateStepCounterUI();
     const permNote = document.getElementById("stepCounterPermNote");
@@ -1873,6 +1989,19 @@
       return;
     }
 
+    // v3.6.0: descripción débil en No cumple (regla de revision.js de Inspección) -- aviso, no bloquea
+    {
+      const deb = itemState.filter(s => s.status === "No Cumple" && revCalidad(s.obs, s.es));
+      if (deb.length){
+        const lista = deb.slice(0, 6).map(s => (s.gi + 1) + "." + s.idx).join(", ") + (deb.length > 6 ? " +" + (deb.length - 6) : "");
+        if (!confirm("Descripción débil en No cumple: ítem " + lista + ".\n\n" + revCalidad(deb[0].obs, deb[0].es) +
+            "\n\nAceptar = guardar así (podrás corregirla en Archivo → «Editar observaciones No cumple» dentro del turno).\nCancelar = volver a mejorarla.\n\n不符合项描述过于简单。确定=照此保存；取消=返回修改。")){
+          const row = document.querySelector('.item-row[data-uid="' + deb[0].uid + '"]');
+          if (row){ row.scrollIntoView({behavior:"smooth", block:"center"}); const o = row.querySelector('[data-role="obs"]'); if (o) o.focus(); }
+          return;
+        }
+      }
+    }
     const unanswered = itemState.filter(s => !s.status).length;
     if (unanswered > 0 && !confirm(`${unanswered} ítem(s) sin diligenciar. ¿Guardar de todas formas? / 还有 ${unanswered} 项未填写，仍要提交吗？`)) return;
 
@@ -2017,6 +2146,118 @@
     document.getElementById("sigModalBackdrop").hidden = false;
   }
 
+  /* ============================================================
+     v3.5.7 · Editar observaciones de los "No cumple" en oficina
+     Solo el texto de la observación, solo dentro de la ventana del turno
+     (la misma de Completar firmas). Se guarda la observación original,
+     la hora del cambio y un historial en el registro.
+     ============================================================ */
+  let editObsRecordId = null;
+  /* v3.6.0 · Calidad de la descripción (misma regla de revision.js de Inspección v4.12):
+     un No cumple con menos de 4 palabras o 12 letras, o que solo repite el texto del ítem,
+     recibe un aviso. Nunca bloquea. */
+  const REV_MIN_PALABRAS = 4, REV_MIN_LETRAS = 12;
+  function revNorm(t){ t = String(t == null ? "" : t).toLowerCase(); try{ t = t.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }catch(e){} return t; }
+  function revCalidad(desc, itemEs){
+    const t = String(desc || "").trim();
+    const palabras = t.split(/\s+/).filter(Boolean);
+    const letras = (t.match(/[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g) || []).length;
+    if (palabras.length < REV_MIN_PALABRAS || letras < REV_MIN_LETRAS) return "muy corta: di qué ves y en qué lugar (ej. 'ducto a 45 m de la cara libre, debe estar a 30 m')";
+    const item = {}; revNorm(itemEs).split(/[^a-z0-9]+/).forEach(w => { if (w.length > 3) item[w] = 1; });
+    const propias = revNorm(t).split(/[^a-z0-9]+/).filter(w => w.length > 3);
+    if (propias.length && propias.every(w => item[w])) return "solo repite el ítem: describe el hallazgo concreto";
+    return "";
+  }
+  function revChip(ta, itemEs){
+    const chip = ta.parentElement.querySelector('[data-role="rev-chip"]'); if (!chip) return;
+    const m = revCalidad(ta.value, itemEs);
+    chip.textContent = m ? "⚠ " + m : "✓ descripción suficiente / 描述充分";
+    chip.style.color = m ? "var(--bad-ink)" : "var(--good-ink, #2e9d5b)";
+  }
+
+  function openEditObsModal(rec){
+    if (!canCompleteSignatures(rec)){
+      toast("El turno de este registro ya terminó -- no se pueden editar las observaciones / 该记录所属班次已结束，无法编辑备注", 4000);
+      return;
+    }
+    const body = document.getElementById("obsModalBody");
+    const items = [];
+    rec.groups.forEach((g, gi) => g.items.forEach((it, ii) => { if (it.status === "No Cumple") items.push({g, gi, it, ii}); }));
+    if (!items.length){ toast("Este registro no tiene ítems No cumple / 无不符合项"); return; }
+    editObsRecordId = rec.id;
+    body.innerHTML = items.map(x => `
+      <div class="sig-card" data-ref="${x.gi}_${x.ii}" style="display:grid;gap:6px">
+        <div style="font-size:12px;color:var(--ink-soft)">${esc(x.g.es)} · ítem ${x.ii+1}</div>
+        <div style="font-weight:600;font-size:14px">${esc(x.it.es)}</div>
+        ${x.it.photo ? `<img src="${x.it.photo}" alt="evidencia" style="width:100%;max-height:150px;object-fit:cover;border-radius:8px">` : ""}
+        ${x.it.obsEditadaTs ? `<div style="font-size:11px;color:var(--ink-soft)">Original en campo: ${esc(x.it.obsOriginal || "")} · editada ${esc(x.it.obsEditadaTs)}</div>` : ""}
+        <label style="font-size:12px;color:var(--ink-soft)">Observación / 备注</label>
+        <textarea data-role="obs-edit" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--ink);font:inherit">${esc(x.it.obs || "")}</textarea>
+        <div data-role="rev-chip" style="font-size:11.5px"></div>
+        ${x.it.lecturaBase != null ? `<div style="font-size:12px;color:var(--ink-soft)">📍 Lectura del contador <input type="number" data-role="lec-edit" min="0" step="1" inputmode="numeric" value="${x.it.lectura || ""}" style="width:96px"> · punto: ${esc(x.it.stepsRef || "-")} · inicial ${x.it.lecturaBase}</div>` : ""}
+      </div>`).join("");
+    // v3.6.0: aviso de calidad por hallazgo, como "Revisar hallazgos" de Inspección
+    body.querySelectorAll('[data-ref]').forEach(c => {
+      const [gi, ii] = c.dataset.ref.split("_").map(Number);
+      const itemEs = rec.groups[gi].items[ii].es;
+      const ta = c.querySelector('[data-role="obs-edit"]');
+      ta.addEventListener("input", () => revChip(ta, itemEs)); revChip(ta, itemEs);
+    });
+    document.getElementById("obsModalBackdrop").hidden = false;
+  }
+  function closeEditObsModal(){
+    document.getElementById("obsModalBackdrop").hidden = true;
+    document.getElementById("obsModalBody").innerHTML = "";
+    editObsRecordId = null;
+  }
+  (function initEditObsModal(){
+    const bd = document.getElementById("obsModalBackdrop");
+    if (!bd) return;
+    document.getElementById("obsModalClose").addEventListener("click", closeEditObsModal);
+    document.getElementById("obsModalCancel").addEventListener("click", closeEditObsModal);
+    bd.addEventListener("click", e => { if (e.target.id === "obsModalBackdrop") closeEditObsModal(); });
+    document.getElementById("obsModalSave").addEventListener("click", () => {
+      const recs = getRecords();
+      const idx = recs.findIndex(r => r.id === editObsRecordId);
+      if (idx === -1){ toast("No se encontró el registro / 未找到该记录"); closeEditObsModal(); return; }
+      const rec = recs[idx];
+      if (!canCompleteSignatures(rec)){ toast("El turno ya terminó -- no se guardaron los cambios / 班次已结束，未保存", 4000); closeEditObsModal(); renderArchive(); return; }
+      const cards = [...document.querySelectorAll('#obsModalBody [data-ref]')];
+      const vacio = cards.find(c => !c.querySelector('[data-role="obs-edit"]').value.trim());
+      if (vacio){ toast("Todo No cumple debe tener observación / 不符合项必须填写备注", 3500); vacio.querySelector("textarea").focus(); return; }
+      let cambios = 0; const ts = nowStamp();
+      rec.edicionesObs = rec.edicionesObs || [];
+      cards.forEach(c => {
+        const [gi, ii] = c.dataset.ref.split("_").map(Number);
+        const it = rec.groups[gi] && rec.groups[gi].items[ii];
+        if (!it) return;
+        const nuevo = c.querySelector('[data-role="obs-edit"]').value.trim();
+        // v3.6.0: corregir la lectura del contador (recalcula pasos y distancia con el factor del registro)
+        const lecEl = c.querySelector('[data-role="lec-edit"]');
+        if (lecEl && it.lecturaBase != null){
+          const L = parseInt(lecEl.value, 10) || 0;
+          if (L !== (it.lectura || 0)){
+            const f = (rec.pasos && rec.pasos.factor) || (it.steps ? it.distanceM / it.steps : 0.70);
+            rec.edicionesObs.push({ts, item: "G" + (gi+1) + "." + (ii+1), campo: "lectura", antes: it.lectura || 0, despues: L});
+            it.lectura = L; it.stepsAviso = "";
+            if (L > it.lecturaBase){ it.steps = L - it.lecturaBase; it.distanceM = +(it.steps * f).toFixed(1); }
+            else { it.steps = 0; it.distanceM = null; if (L) it.stepsAviso = "lectura menor que la inicial"; }
+            it.lecturaEditadaTs = ts; cambios++;
+          }
+        }
+        if (nuevo === (it.obs || "").trim()) return;
+        if (it.obsOriginal == null) it.obsOriginal = it.obs || "";
+        rec.edicionesObs.push({ts, item: "G" + (gi+1) + "." + (ii+1), antes: it.obs || "", despues: nuevo});
+        it.obs = nuevo; it.obsEditadaTs = ts; cambios++;
+      });
+      if (!cambios){ toast("No hay cambios para guardar / 没有修改"); return; }
+      setRecords(recs);
+      renderArchive();
+      closeEditObsModal();
+      toast(cambios + " observación(es) actualizada(s) / 已更新备注");
+    });
+  })();
+
   function closeCompleteSignaturesModal(){
     document.getElementById("sigModalBackdrop").hidden = true;
     document.getElementById("sigModalBody").innerHTML = "";
@@ -2122,6 +2363,7 @@
           if (act === "export-xlsx") exportOneXLSX(rec);
           if (act === "export-csv") downloadCSV(buildRegistroRows([rec]), fileBase(rec) + ".csv");
           if (act === "complete-sig") openCompleteSignaturesModal(rec);
+          if (act === "edit-obs") openEditObsModal(rec);   // v3.5.7
         });
       });
     }
@@ -2194,11 +2436,7 @@
   function downloadCSV(rows, filename){
     const csv = "﻿" + rowsToCSV(rows);
     const blob = new Blob([csv], {type:"text/csv;charset=utf-8;"});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    entregarArchivo(blob, filename);   // v3.6.0: en iPhone, Compartir / Guardar
   }
   function autoCols(rows){
     return rows[0].map((_,ci) => ({wch: Math.min(Math.max(10, rows.reduce((m,r)=>Math.max(m, String(r[ci]==null?"":r[ci]).length), 0)) + 2, 45)}));
@@ -2243,7 +2481,7 @@
   function buildHallazgosRows(recs){
     const header = ["ID Hallazgo","ID Registro","Fecha","Labor (panel)","Turno","Guardia","Inspector",
                      "Grupo","Estandar (No Cumple)","标准 (不符合)","Observacion","Foto","Estado cierre",
-                     "Pasos desde ingreso","Distancia estimada (m)","Medida en foto (cm)","Que se midio","Version app","Punto de referencia","Conteo dudoso"];
+                     "Pasos desde ingreso","Distancia estimada (m)","Medida en foto (cm)","Que se midio","Version app","Punto de referencia","Conteo dudoso","Obs editada en oficina","Obs original (campo)","Lectura contador","Lectura inicial (punto)"];
     const rows = [header];
     let seq = 0;
     const hallazgosConFoto = [];
@@ -2260,7 +2498,9 @@
                        it.measureCm == null ? "" : it.measureCm, it.measureLabel || "",
                        rec.appVersion || "anterior a 3.1",
                        it.steps ? (it.stepsRef || "Ingreso (versión anterior)") : "",
-                       it.steps ? (it.stepsDudoso ? "SI" : "NO") : ""]);
+                       it.steps ? (it.stepsDudoso ? "SI" : "NO") : "",
+                       it.obsEditadaTs ? "SI " + it.obsEditadaTs : "NO", it.obsEditadaTs ? (it.obsOriginal || "") : "",
+                       it.lectura || "", it.lectura && it.lecturaBase != null ? it.lecturaBase : ""]);   // v3.5.7 · v3.6.0
             if (it.photo) hallazgosConFoto.push({ncId, foto: it.photo, rowIdx: rows.length-1});
           }
         });
@@ -2294,8 +2534,8 @@
           } catch(e){}
         });
         XLSX.utils.book_append_sheet(wb, ws2, "Hallazgos_NC");
-        XLSX.writeFile(wb, fname + ".xlsx");
-        toast("Excel descargado: " + recs.length + " registro(s) / Excel已下载");
+        guardarXLSX(wb, fname + ".xlsx");   // v3.6.0
+        if (!esIOS()) toast("Excel descargado: " + recs.length + " registro(s) / Excel已下载");
         return;
       } catch(e){ console.warn("XLSX falló, usando CSV:", e); }
     }
@@ -2326,8 +2566,8 @@
           });
           XLSX.utils.book_append_sheet(wb, ws2, "Hallazgos_NC");
         }
-        XLSX.writeFile(wb, base + ".xlsx");
-        toast("Excel descargado / Excel已下载");
+        guardarXLSX(wb, base + ".xlsx");   // v3.6.0
+        if (!esIOS()) toast("Excel descargado / Excel已下载");
         return;
       } catch(e){ console.warn("XLSX falló, usando CSV:", e); }
     }
@@ -2532,7 +2772,7 @@
         let zhLines = [];
         if (hasZh){ setZh(7.6); zhLines = doc.splitTextToSize(it.zh, CW-32); }
         let obsLines = [];
-        if (it.obs){ setEs(8); obsLines = doc.splitTextToSize("Obs: " + it.obs, CW-32); }
+        if (it.obs){ setEs(8); obsLines = doc.splitTextToSize("Obs: " + it.obs + (it.obsEditadaTs ? " (editada en oficina " + it.obsEditadaTs + ")" : ""), CW-32); }
         let distLines = [];
         if (it.steps){ setEs(8); distLines = doc.splitTextToSize(it.stepsRef
           ? `Distancia desde ${it.stepsRef}: ${it.steps} pasos ~= ${it.distanceM} m${it.stepsDudoso ? " (conteo dudoso)" : ""}`
@@ -2612,14 +2852,20 @@
       const nameLines = doc.splitTextToSize(s.es, sigW-6);
       doc.text(nameLines.slice(0,1), x+3, y+5.5);
       if (hasZh){ setZh(6.8); doc.setTextColor(140,148,155); doc.text(s.zh, x+3, y+9); }
+      // v3.5.7: la foto de presencia del supervisor también va en el PDF (miniatura a la derecha)
+      const fotoPres = (s.key === "supervisor" && sd.photo) ? sd.photo : "";
+      if (fotoPres){
+        try{ doc.addImage(fotoPres, /^data:image\/png/.test(fotoPres) ? "PNG" : "JPEG", x+sigW-17, y+11, 14, 14); } catch(e){}
+        setEs(5.8); doc.setTextColor(150,158,165); doc.text("Foto presencia", x+sigW-17, y+27.5);
+      }
       if (firmaValida(sd)){   // v3.5.1
-        try{ doc.addImage(sd.dataUrl, "PNG", x+3, y+11, sigW-6, 13.5); } catch(e){}
+        try{ doc.addImage(sd.dataUrl, "PNG", x+3, y+11, fotoPres ? sigW-22 : sigW-6, 13.5); } catch(e){}
       } else {
         setEs(8); doc.setTextColor(190,195,199);
         doc.text(s.optional ? "No firmado (opcional)" : "Sin firmar / 未签名", x+3, y+20);
       }
       setEs(7.4, "normal"); doc.setTextColor(90,100,110);
-      const ownerLines = doc.splitTextToSize(sd.name || "—", sigW-6);
+      const ownerLines = doc.splitTextToSize(sd.name || "—", fotoPres ? sigW-22 : sigW-6);
       doc.text(ownerLines.slice(0,1), x+3, y+28.5);
       if (sd.ts){ setEs(6.6); doc.setTextColor(150,158,165); doc.text(sd.ts, x+3, y+32); }
     });
@@ -2645,8 +2891,8 @@
     }
     try{
       const doc = buildRecordPDF(rec);
-      doc.save(fileBase(rec) + ".pdf");
-      toast("PDF descargado / PDF已下载");
+      entregarArchivo(doc.output("blob"), fileBase(rec) + ".pdf");   // v3.6.0
+      if (!esIOS()) toast("PDF descargado / PDF已下载");
     } catch(e){
       console.error(e);
       toast("No se pudo generar el PDF / 无法生成PDF");
@@ -2701,12 +2947,8 @@
         zip.file(name, doc.output("arraybuffer"));
       }
       const blob = await zip.generateAsync({type:"blob"});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = "QAQC_Paneles_PDFs_" + todayISO() + ".zip";
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      toast(recs.length + " PDF descargados en un .zip / " + recs.length + "个PDF已打包下载");
+      entregarArchivo(blob, "QAQC_Paneles_PDFs_" + todayISO() + ".zip");   // v3.6.0
+      if (!esIOS()) toast(recs.length + " PDF descargados en un .zip / " + recs.length + "个PDF已打包下载");
     } catch(e){
       console.error(e);
       toast("No se pudo generar el paquete de PDF / 无法生成PDF压缩包");
@@ -2758,7 +3000,7 @@
         const ws = XLSX.utils.aoa_to_sheet(rows);
         ws["!cols"] = autoCols(rows);
         XLSX.utils.book_append_sheet(wb, ws, "Hoja Maestro");
-        XLSX.writeFile(wb, "Plantilla_Maestro_QAQC_Paneles.xlsx");
+        guardarXLSX(wb, "Plantilla_Maestro_QAQC_Paneles.xlsx");   // v3.6.0
         toast("Plantilla Excel descargada / 模板已下载");
         return;
       } catch(e){ console.warn(e); }
@@ -3230,6 +3472,205 @@
   }
 
   /* ============================================================
+     v3.6.0 · Borrador automático (igual que Inspección v3.12)
+     En iPhone, al abrir la cámara iOS puede descargar la app de memoria y al
+     volver la recarga: sin borrador se perdía todo lo diligenciado. Ahora el
+     registro en curso se guarda solo en el teléfono y se recupera al abrir.
+     Se borra al Guardar el registro o al Limpiar.
+     ============================================================ */
+  var DRAFT_KEY = "qaqc_draft";
+  var _draftTimer = null, _draftRestaurando = false, _draftAvisoLleno = false;
+  function borradorSnapshot(){
+    return {
+      v: APP_VERSION, savedAt: nowStamp(),
+      header: Object.assign({}, headerState),
+      items: itemState.map(x => ({uid:x.uid, status: x.locked ? (x.prevStatus || "") : x.status, obs:x.obs, photo:x.photo,
+        steps:x.steps||0, stepsRef:x.stepsRef||"", stepsDudoso:!!x.stepsDudoso, stepsManual:!!x.stepsManual,
+        lectura:x.lectura||0, stepsBase:(x.stepsBase==null?null:x.stepsBase), stepsSerie:x.stepsSerie||0, stepsAviso:x.stepsAviso||"",
+        measureCm:x.measureCm, measureLabel:x.measureLabel||""})),
+      sigs: JSON.parse(JSON.stringify(sigState)),
+      ref: JSON.parse(JSON.stringify(REF)),
+      refSel: (document.getElementById("stepRefSelect")||{}).value || "",
+      refOtro: (document.getElementById("stepRefOtro")||{}).value || ""
+    };
+  }
+  function borradorTieneDatos(sn){
+    return sn.items.some(x => x.status || (x.obs||"").trim() || x.photo || x.lectura || x.measureCm)
+      || Object.keys(sn.sigs).some(k => firmaValida(sn.sigs[k]) || (sn.sigs[k] && sn.sigs[k].photo))
+      || !!(sn.ref && sn.ref.activo);
+  }
+  function guardarBorrador(){
+    if (_draftRestaurando) return;
+    clearTimeout(_draftTimer); _draftTimer = null;
+    try{
+      const sn = borradorSnapshot();
+      if (!borradorTieneDatos(sn)){ localStorage.removeItem(DRAFT_KEY); return; }
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(sn));
+    }catch(e){
+      if (!_draftAvisoLleno){ _draftAvisoLleno = true; toast("Memoria llena: el borrador no se pudo guardar. Exporta y limpia registros / 存储已满", 5000); }
+    }
+  }
+  function programarBorrador(){
+    if (_draftRestaurando) return;
+    clearTimeout(_draftTimer);
+    _draftTimer = setTimeout(guardarBorrador, 600);
+  }
+  function borrarBorrador(){
+    clearTimeout(_draftTimer); _draftTimer = null;
+    try{ localStorage.removeItem(DRAFT_KEY); }catch(e){}
+  }
+  function restaurarBorrador(){
+    let sn = null;
+    try{ sn = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); }catch(e){ sn = null; }
+    if (!sn || !sn.items || !sn.header) return false;
+    _draftRestaurando = true;
+    try{
+      // 1) ítems (antes que el encabezado: la Subfase Recuperación vuelve a bloquear lo suyo)
+      sn.items.forEach(d => {
+        const st = itemState.find(x => x.uid === d.uid); if (!st) return;
+        Object.assign(st, d);
+        const row = document.querySelector('.item-row[data-uid="' + d.uid + '"]'); if (!row) return;
+        paintStatus(row, st);
+        const obsEl = row.querySelector('[data-role="obs"]');
+        obsEl.value = st.obs || "";
+        obsEl.placeholder = st.status === "No Cumple" ? "Observación obligatoria / 必填备注" : "Observaciones / 备注 (opcional)";
+        if (st.photo){
+          renderThumb(row, st);
+          row.querySelector('[data-role="distrow"]').hidden = false;
+          row.querySelector('[data-role="measurerow"]').hidden = false;
+          updateMeasureRowUI(row, st);
+        }
+      });
+      // 2) encabezado: primero labor (autocompleta), luego fecha y fase, al final el resto tal cual
+      const wrap = document.getElementById("headerFields");
+      const poner = (key, eventos) => {
+        const el = wrap.querySelector('[data-key="' + key + '"]');
+        if (!el || sn.header[key] == null) return;
+        if (el.tagName === "SELECT" && ![...el.options].some(o => o.value === sn.header[key])) return;
+        el.value = sn.header[key];
+        eventos.forEach(ev => el.dispatchEvent(new Event(ev)));
+      };
+      poner("labor", ["input","change"]); poner("fecha", ["input","change"]); poner("fase", ["input","change"]); poner("subfase", ["input","change"]);
+      wrap.querySelectorAll("[data-key]").forEach(el => {
+        const k = el.dataset.key;
+        if (["labor","fecha","fase","subfase","semana","mesProductivo"].includes(k) || el.disabled) return;
+        poner(k, ["input"]);
+      });
+      { const sem = wrap.querySelector('[data-key="semana"]');
+        if (sem && sn.header.semana && [...sem.options].some(o => o.value === sn.header.semana)){ sem.value = sn.header.semana; headerState.semana = sem.value; } }
+      if (sn.header.id){ headerState.id = sn.header.id; document.getElementById("idRegistroVal").textContent = sn.header.id; }
+      document.querySelectorAll("#groupsContainer .group").forEach(updateGroupProgress);
+      // 3) punto de referencia
+      Object.assign(REF, sn.ref || {});
+      stepSegRef = REF.ref || "";
+      const rs = document.getElementById("stepRefSelect");
+      if (rs && sn.refSel && [...rs.options].some(o => o.value === sn.refSel)){
+        rs.value = sn.refSel; document.getElementById("stepRefOtro").value = sn.refOtro || "";
+        document.getElementById("stepRefOtro").hidden = rs.value !== "__otro";
+      }
+      refUI();
+      refreshAllItemDistances();
+      // 4) firmas (y foto de presencia del supervisor)
+      SIGNERS.forEach(s => {
+        const d = sn.sigs && sn.sigs[s.key]; if (!d) return;
+        const card = document.querySelector('#sigGrid [data-signer="' + s.key + '"]'); if (!card) return;
+        if (s.key === "supervisor" && d.photo){
+          sigState[s.key].photo = d.photo;
+          card.querySelector('[data-role="photoimg"]').src = d.photo;
+          card.querySelector('[data-role="photowrap"]').hidden = false;
+          card.querySelector('[data-role="photobtn"]').textContent = "📷 Cambiar foto / 重新拍摄";
+        }
+        if (firmaValida(d)){
+          sigState[s.key].dataUrl = d.dataUrl; sigState[s.key].name = d.name || ""; sigState[s.key].ts = d.ts || "";
+          const canvas = card.querySelector("canvas");
+          const img = new Image();
+          img.onload = () => {
+            if (!canvas.width || !canvas.height) fitPadNow(canvas);
+            const r = canvas.getBoundingClientRect();
+            canvas.getContext("2d").drawImage(img, 0, 0, r.width || canvas.width, r.height || canvas.height);
+            canvas.dataset.blank = "false";
+          };
+          img.src = d.dataUrl;
+          const st = card.querySelector('[data-role="sigstatus"]');
+          st.textContent = "Firmado " + (d.ts || ""); st.classList.add("done");
+        }
+      });
+      syncSignerNames();
+    } catch(e){ console.warn("Borrador no restaurado:", e); }
+    _draftRestaurando = false;
+    toast("Se recuperó la inspección en curso (guardada " + (sn.savedAt || "") + ") / 已恢复未完成的检查", 5000);
+    return true;
+  }
+  function initBorrador(){
+    restaurarBorrador();
+    const vista = document.getElementById("view-nuevo");
+    ["input","change","click"].forEach(ev => vista.addEventListener(ev, programarBorrador, true));
+    // al salir de la app (p. ej. iOS abre la cámara) se guarda de inmediato
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") guardarBorrador(); });
+    window.addEventListener("pagehide", guardarBorrador);
+  }
+
+  /* ============================================================
+     v3.6.0 · Entregar archivos en iPhone/iPad (igual que Inspección v4.11)
+     En la app instalada en iPhone la descarga normal muchas veces no hace
+     nada. Ahí se abre una ventana con «Compartir / Guardar» (hoja de
+     compartir de iOS: Archivos, WhatsApp, Correo) y «Abrir / Descargar».
+     En computador y Android se descarga como siempre.
+     ============================================================ */
+  function esIOS(){
+    const ua = navigator.userAgent || "";
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+  let _entregaUrl = null;
+  function cerrarEntrega(){
+    const o = document.getElementById("entregaIosOv"); if (o) o.remove();
+    if (_entregaUrl){ try{ URL.revokeObjectURL(_entregaUrl); }catch(e){} _entregaUrl = null; }
+  }
+  function entregarArchivo(blob, nombre){
+    if (!esIOS()){
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = nombre;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      return;
+    }
+    cerrarEntrega();
+    const file = new File([blob], nombre, {type: blob.type || "application/octet-stream"});
+    _entregaUrl = URL.createObjectURL(file);
+    const tipo = /\.pdf$/i.test(nombre) ? "PDF" : /\.zip$/i.test(nombre) ? "ZIP" : /\.xlsx$/i.test(nombre) ? "Excel" : "Archivo";
+    const ov = document.createElement("div");
+    ov.id = "entregaIosOv";
+    ov.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:20px";
+    ov.innerHTML = '<div style="background:var(--surface,#1a2733);border:2px solid var(--accent,#F2701D);border-radius:14px;padding:20px;max-width:360px;width:100%;color:var(--ink,#e8ecef);text-align:center">'
+      + '<div style="font-size:17px;font-weight:700;color:var(--accent-text,#F2701D);margin-bottom:6px">' + tipo + ' listo / 已生成</div>'
+      + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD);word-break:break-all;margin-bottom:14px">' + esc(nombre) + ' (' + Math.max(1, Math.round(file.size/1024)) + ' KB)</div>'
+      + '<button type="button" data-role="share" class="btn btn-primary" style="width:100%;margin-bottom:10px">Compartir / Guardar ' + tipo + ' <span style="opacity:.8;font-weight:500">/ 分享·保存</span></button>'
+      + '<a data-role="open" class="btn btn-ghost" style="display:block;width:100%;box-sizing:border-box;margin-bottom:10px;text-decoration:none">Abrir / Descargar <span style="opacity:.8;font-weight:500">/ 打开</span></a>'
+      + '<button type="button" data-role="close" class="btn btn-ghost btn-sm" style="width:100%">Cerrar / 关闭</button></div>';
+    const a = ov.querySelector('[data-role="open"]');
+    a.href = _entregaUrl; a.target = "_blank"; a.download = nombre;
+    ov.querySelector('[data-role="share"]').addEventListener("click", () => {
+      // share() debe llamarse directo en el toque (iOS lo exige), con el archivo ya armado
+      if (navigator.share && navigator.canShare && navigator.canShare({files:[file]})){
+        navigator.share({files:[file], title:nombre}).catch(e => {
+          if (e && e.name === "AbortError") return;
+          toast("No se pudo abrir Compartir: usa «Abrir / Descargar» / 请使用“打开”", 4000);
+        });
+      } else {
+        toast("Este iPhone no permite compartir desde aquí: usa «Abrir / Descargar» / 请使用“打开”", 4000);
+      }
+    });
+    ov.querySelector('[data-role="close"]').addEventListener("click", cerrarEntrega);
+    document.body.appendChild(ov);
+  }
+  function guardarXLSX(wb, nombre){
+    if (!esIOS()){ XLSX.writeFile(wb, nombre); return; }
+    const out = XLSX.write(wb, {bookType:"xlsx", type:"array"});
+    entregarArchivo(new Blob([out], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), nombre);
+  }
+
+  /* ============================================================
      Arranque
      ============================================================ */
   // El PIN se activa primero, antes que cualquier otra cosa: así, aunque algo
@@ -3238,9 +3679,11 @@
   initPinLock();
   buildHeaderFields();
   initStepCounter();
+  initRef();          // v3.6.0
   initMeasureModal();
   buildGroups();
   buildSignatures();
+  initBorrador();     // v3.6.0
   updateMaestroBadges();
   renderMaestroPreview();
   renderArchive();
