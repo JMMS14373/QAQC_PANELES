@@ -4,7 +4,7 @@
    Sube CACHE_NAME cada vez que cambies index.html/manifest/iconos para forzar
    que los dispositivos ya instalados recojan la versión nueva. */
 
-const CACHE_NAME = "qaqc-paneles-v30";
+const CACHE_NAME = "qaqc-paneles-v34";
 
 const APP_SHELL = [
   "./",
@@ -41,23 +41,23 @@ self.addEventListener("fetch", (event) => {
   // para no interferir con la carga diferida de la exportación/importación de Excel.
   if (req.url.indexOf("cdnjs.cloudflare.com") !== -1) return;
 
-  // Navegación (abrir/recargar la app): red primero, si falla usa la copia en caché.
-  if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", res.clone()));
-          return res;
-        })
-        .catch(() => caches.match("./index.html"))
-    );
+  const url = new URL(req.url);
+  const propio = url.origin === self.location.origin;
+
+  // v3.6.3: los archivos que cambian en cada versión (la página y el código) se piden
+  // SIEMPRE a la red primero, con un tope de espera corto. Así, apenas el celular tenga
+  // señal, el inspector abre la versión nueva sin tener que tocar nada. Si no hay señal
+  // (en la mina) o la red tarda, se usa la copia guardada y la app abre igual de rápido.
+  const esVersionado = propio && (req.mode === "navigate"
+    || /\/(index\.html|app\.js|manifest\.json)$/.test(url.pathname) || url.pathname.endsWith("/"));
+
+  if (esVersionado) {
+    event.respondWith(redPrimero(req, 2500));
     return;
   }
 
-  const url = new URL(req.url);
-
-  if (url.origin === self.location.origin) {
-    // Mismo origen (app shell, iconos): caché primero, red como respaldo y actualización.
+  if (propio) {
+    // Tipografías, iconos: no cambian entre versiones -> caché primero (abre al instante).
     event.respondWith(
       caches.match(req).then((cached) => {
         const network = fetch(req)
@@ -71,8 +71,7 @@ self.addEventListener("fetch", (event) => {
     );
   } else {
     // Origen externo (Google Fonts): red primero; si no hay conexión, usa lo cacheado
-    // de una visita anterior. Si nunca se cacheó, la tipografía cae a la del sistema
-    // (definida en el CSS), así que no bloquea la app.
+    // de una visita anterior. Si nunca se cacheó, la tipografía cae a la del sistema.
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -83,3 +82,32 @@ self.addEventListener("fetch", (event) => {
     );
   }
 });
+
+// Red primero con tope de espera: si la red responde a tiempo, esa respuesta se usa y se
+// guarda; si tarda más de "ms" o falla, se responde con la copia guardada (y la respuesta
+// de red, si llega después, queda guardada para la próxima vez).
+function redPrimero(req, ms) {
+  return new Promise((resolve) => {
+    let resuelto = false;
+    const responderDeCache = () =>
+      caches.match(req).then((c) => c || caches.match("./index.html")).then((c) => resolve(c || Response.error()));
+
+    const temporizador = setTimeout(() => {
+      if (resuelto) return;
+      resuelto = true;
+      responderDeCache();
+    }, ms);
+
+    fetch(req).then((res) => {
+      const copia = res.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put(req.mode === "navigate" ? "./index.html" : req, copia));
+      if (resuelto) return;                 // ya se respondió del caché: la copia queda para la próxima
+      resuelto = true; clearTimeout(temporizador);
+      resolve(res);
+    }).catch(() => {
+      if (resuelto) return;
+      resuelto = true; clearTimeout(temporizador);
+      responderDeCache();
+    });
+  });
+}

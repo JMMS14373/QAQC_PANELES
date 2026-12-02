@@ -8,7 +8,7 @@
      este número Y el CACHE_NAME de sw.js -- así cada registro queda marcado con la
      versión con la que se capturó, y los celulares con una versión vieja reciben
      el aviso de actualización. Formato: mayor.menor.corrección */
-  const APP_VERSION = "3.6.0";
+  const APP_VERSION = "3.7.0";
 
   const GRUPOS = window.__QAQC_GRUPOS__;                 // [{es,zh,items:[{es,zh},...],nota?}, ...]
   const MASTER_DEFAULT = window.__QAQC_MASTER_DEFAULT__;  // {PANELES:[...], ...}
@@ -153,6 +153,16 @@
   }
 
   // Alarma bloqueante (pantalla completa) con botón para cerrarla.
+  // v3.6.2: de dónde se instaló la app (hay un sitio de producción y otro de respaldo).
+  // Se muestra junto a la versión para que una foto de la pantalla baste para saberlo.
+  function origenApp(){
+    const h = (location.hostname || "").toLowerCase();
+    if (h.indexOf("netlify") >= 0) return "Netlify";
+    if (h.indexOf("github") >= 0) return "GitHub";
+    if (!h || h === "localhost" || h === "127.0.0.1") return "local";
+    return h;
+  }
+
   function showBlockingAlert(titleHtml, bodyHtml, onClose){
     const prev = document.getElementById("qaqcBlockingAlert");
     if (prev) prev.remove();
@@ -167,6 +177,40 @@
       + '</div>';
     document.body.appendChild(ov);
     ov.querySelector('[data-role="close"]').addEventListener("click", () => { ov.remove(); if (onClose) onClose(); });
+  }
+
+  // v3.6.1: pregunta Sí/No con una ventana de la propia app.
+  // En iPhone, si alguna vez se tocó "No permitir más diálogos", confirm() de Safari
+  // deja de preguntar y responde "no" solo: el registro no se guardaba y no se avisaba nada.
+  function preguntar(titleHtml, bodyHtml, textoSi, textoNo){
+    return new Promise(resolve => {
+      const prev = document.getElementById("qaqcAskDialog");
+      if (prev) prev.remove();
+      const ov = document.createElement("div");
+      ov.id = "qaqcAskDialog";
+      ov.setAttribute("role", "alertdialog");
+      ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:10001;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box";
+      ov.innerHTML = '<div style="background:var(--surface,#1A2733);color:var(--ink,#E8ECEF);border:2px solid var(--accent,#F2701D);border-radius:12px;padding:18px 20px;width:100%;max-width:440px;max-height:85vh;overflow:auto">'
+        + '<div style="color:var(--accent-text,#F2701D);font-size:16px;font-weight:700;margin-bottom:10px">' + titleHtml + '</div>'
+        + bodyHtml
+        + '<button type="button" data-role="si" style="margin-top:14px;width:100%;padding:13px;border:0;border-radius:8px;background:var(--accent,#F2701D);color:var(--accent-ink,#2A1200);font-weight:700;font-size:15px">' + textoSi + '</button>'
+        + '<button type="button" data-role="no" style="margin-top:8px;width:100%;padding:12px;border:1px solid var(--border,#2F4150);border-radius:8px;background:transparent;color:var(--ink,#E8ECEF);font-weight:600;font-size:14px">' + textoNo + '</button>'
+        + '</div>';
+      document.body.appendChild(ov);
+      const cerrar = v => { ov.remove(); resolve(v); };
+      ov.querySelector('[data-role="si"]').addEventListener("click", () => cerrar(true));
+      ov.querySelector('[data-role="no"]').addEventListener("click", () => cerrar(false));
+    });
+  }
+
+  // v3.7.0: reemplazo de confirm() nativo. En iPhone, si alguna vez se tocó
+  // "No permitir más diálogos", confirm() devuelve false sin preguntar y el botón
+  // "no hace nada". Este diálogo se dibuja en la página y no se puede bloquear.
+  function confirmar(texto, textoSi, textoNo){
+    const body = '<div style="font-size:14px;line-height:1.45">'
+      + esc(String(texto)).replace(/\n\n/g, '</div><div style="font-size:13px;line-height:1.45;margin-top:8px;color:var(--ink-soft,#93A2AD)">').replace(/\n/g, "<br>")
+      + '</div>';
+    return preguntar("Confirmar / 确认", body, textoSi || "Sí, continuar / 是", textoNo || "Cancelar / 取消");
   }
 
   /* ============================================================
@@ -377,7 +421,7 @@
       pillEl.textContent = txt; pill.className = "badge on";
       statusEl.textContent = txt; statusBadge.className = "badge on";
     } else {
-      pillEl.textContent = "Maestro: datos de ejemplo"; pill.className = "badge off";
+      pillEl.textContent = "⚠ Maestro: DATOS DE EJEMPLO — carga el real para poder guardar / 示例数据"; pill.className = "badge off";
       statusEl.textContent = "Usando datos de ejemplo — carga tu maestro real"; statusBadge.className = "badge off";
     }
   }
@@ -875,7 +919,7 @@
       if (el) el.scrollIntoView({behavior:"smooth", block:"center"});
       return;
     }
-    if (stepCount > 0 && !confirm("¿Reiniciar el conteo desde cero en un nuevo punto de referencia?\n\n是否从新的参考点重新计数？")) return;
+    if (stepCount > 0 && !(await confirmar("¿Reiniciar el conteo desde cero en un nuevo punto de referencia?\n\n是否从新的参考点重新计数？"))) return;
     stepRecentTimes = []; stepVelAlerts = 0; stepDudosoNow = false; stepOverSince = null; stepPrevT = null; stepMode = "conteo";
     stepCount = 0; stepBaseline = null; stepInPeak = false; stepPendingConfirm = false; stepLastTs = -1e9; stepSensorOK = false;
     stepCounterActive = true; stepListening = false; stepSetupOK = false;
@@ -950,10 +994,10 @@
 
   // v3.5.6: desde la pausa (después de tomar una evidencia), empezar un tramo nuevo en 0
   // desde el punto de referencia que el inspector elija en la lista de arriba.
-  function newRefStepCounter(){
+  async function newRefStepCounter(){
     if (!stepCounterActive || stepListening || !stepSetupOK) return;
     const ref = stepRefActual();
-    if (ref === stepSegRef && !confirm("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a contar desde otro punto, cancela, elígelo en la lista de arriba y vuelve a tocar «Nuevo punto». ¿Empezar en 0 desde «" + ref + "» de todas formas?\n\n参考点未改变。是否仍从该点重新计数？")){
+    if (ref === stepSegRef && !(await confirmar("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a contar desde otro punto, cancela, elígelo en la lista de arriba y vuelve a tocar «Nuevo punto». ¿Empezar en 0 desde «" + ref + "» de todas formas?\n\n参考点未改变。是否仍从该点重新计数？"))){
       const sel = document.getElementById("stepRefSelect");
       if (sel){ sel.scrollIntoView({behavior:"smooth", block:"center"}); sel.focus(); }
       return;
@@ -1123,7 +1167,7 @@
     const li = document.getElementById("stepLecturaIni");
     if (li) li.placeholder = REF.activo ? "Lectura en el nuevo punto / 新参考点读数" : "Lectura inicial del contador / 初始读数";
   }
-  function refFijar(nuevo){
+  async function refFijar(nuevo){
     if (stepMode === "calibracion"){ toast("Termina primero la calibración / 请先完成校准"); return; }
     const li = document.getElementById("stepLecturaIni");
     const lec = leerLectura(li && li.value);
@@ -1133,7 +1177,7 @@
       return;
     }
     const ref = stepRefActual();
-    if (nuevo && ref === REF.ref && !confirm("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a medir desde otro punto, cancela y elígelo en la lista. ¿Usar «" + ref + "» de todas formas con la nueva lectura?\n\n参考点未改变，是否仍使用？")){
+    if (nuevo && ref === REF.ref && !(await confirmar("El punto de referencia sigue siendo «" + ref + "».\n\nSi vas a medir desde otro punto, cancela y elígelo en la lista. ¿Usar «" + ref + "» de todas formas con la nueva lectura?\n\n参考点未改变，是否仍使用？"))){
       const sel = document.getElementById("stepRefSelect"); if (sel){ sel.scrollIntoView({behavior:"smooth", block:"center"}); sel.focus(); }
       return;
     }
@@ -1208,7 +1252,7 @@
       }
       g.items.forEach((it, ii) => {
         const uid = gi + "_" + ii;
-        itemState.push({uid, grupoEs:g.es, grupoZh:g.zh, gi, idx:ii+1, es:it.es, zh:it.zh, status:"", obs:"", photo:"", steps:0, stepsManual:false, measureCm:null, measureLabel:""});
+        itemState.push({uid, grupoEs:g.es, grupoZh:g.zh, gi, idx:ii+1, es:it.es, zh:it.zh, maxM: it.max_m || 0, status:"", obs:"", photo:"", steps:0, stepsManual:false, measureCm:null, measureLabel:""});
         html += `
         <div class="item-row" data-uid="${uid}">
           <div class="item-num">${ii+1}</div>
@@ -1219,7 +1263,8 @@
               <button type="button" class="status-btn status-bad" data-val="No Cumple" aria-pressed="false">No cumple<span class="zh">不符合</span></button>
               <button type="button" class="status-btn status-na" data-val="N/A" aria-pressed="false">N/A<span class="zh">不适用</span></button>
             </div>
-            <textarea data-role="obs" rows="1" placeholder="Observaciones / 备注 (opcional)"></textarea>
+            <textarea data-role="obs" rows="1" placeholder="${it.max_m ? "Escribe la distancia medida (ej. 65 m) / 填写测量距离" : "Observaciones / 备注 (opcional)"}"></textarea>
+            ${it.max_m ? `<div data-role="max-chip" style="font-size:12px;margin-top:4px;color:var(--ink-soft)">Estándar: máximo ${it.max_m} m / 标准：最大${it.max_m}米</div>` : ""}
             <div class="evidence-row" data-role="evrow">
               <button type="button" class="ev-btn" data-role="camerabtn"><svg><use href="#ic-camera"/></svg>Cámara / 相机</button>
               <button type="button" class="ev-btn" data-role="gallerybtn"><svg><use href="#ic-gallery"/></svg>Galería / 相册</button>
@@ -1264,10 +1309,11 @@
             ? "Observación obligatoria / 必填备注"
             : "Observaciones / 备注 (opcional)";
           updateGroupProgress(row.closest(".group"));
+          if (state.maxM) maxChip(row, state);
         });
       });
 
-      row.querySelector('[data-role="obs"]').addEventListener("input", e => { state.obs = e.target.value; });
+      row.querySelector('[data-role="obs"]').addEventListener("input", e => { state.obs = e.target.value; if (state.maxM) maxChip(row, state); });
 
       // Distancia (contador de pasos): el input queda oculto hasta que el
       // ítem tenga evidencia fotográfica adjunta (para no llenar de ruido
@@ -1670,7 +1716,7 @@
   const sigState = {}; // key -> {name, dataUrl, ts}
   // v3.5.1: una firma solo es válida si la imagen tiene contenido. Un lienzo sin tamaño
   // (preparado mientras estaba oculto) produce "data:," -- eso NO es una firma.
-  function firmaValida(sd){ return !!(sd && sd.dataUrl && sd.dataUrl.length > 100); }
+  function firmaValida(sd){ return !!(sd && sd.dataUrl && (sd.dataUrl.length > 100 || esRefMedia(sd.dataUrl))); }   // v3.7.0: o referencia a IndexedDB
   function buildSignatures(){
     const wrap = document.getElementById("sigGrid");
     wrap.innerHTML = SIGNERS.map(s => `
@@ -1808,7 +1854,147 @@
   function getRecords(){
     try { return JSON.parse(localStorage.getItem("qaqc_records") || "[]"); } catch(e){ return []; }
   }
-  function setRecords(arr){ localStorage.setItem("qaqc_records", JSON.stringify(arr)); }
+
+  /* ============================================================
+     v3.7.0 · Fotos y firmas en IndexedDB
+     Antes cada foto viajaba como texto dentro de localStorage, que en
+     iPhone tiene un tope de 5 MB (y cuenta 2 bytes por carácter): con
+     las fotos de un solo panel ya se llenaba ("apenas un registro").
+     Ahora las imágenes se guardan aparte, en IndexedDB (sin ese tope), y
+     en localStorage solo queda el texto del registro con una referencia
+     "idb:<clave>". Si IndexedDB no está disponible, todo sigue como antes.
+     ============================================================ */
+  const MEDIA_DB = "qaqc_media", MEDIA_STORE = "m", MEDIA_PREF = "idb:";
+  let _mediaDbP = null;
+  function mediaDb(){
+    if (_mediaDbP) return _mediaDbP;
+    _mediaDbP = new Promise((resolve) => {
+      try{
+        if (!window.indexedDB){ resolve(null); return; }
+        const rq = indexedDB.open(MEDIA_DB, 1);
+        rq.onupgradeneeded = () => { try{ rq.result.createObjectStore(MEDIA_STORE); }catch(e){} };
+        rq.onsuccess = () => resolve(rq.result);
+        rq.onerror = () => resolve(null);
+        rq.onblocked = () => resolve(null);
+        setTimeout(() => resolve(null), 4000);
+      }catch(e){ resolve(null); }
+    });
+    return _mediaDbP;
+  }
+  function mediaTx(mode, fn){
+    return mediaDb().then(db => new Promise((resolve, reject) => {
+      if (!db){ reject(new Error("IndexedDB no disponible")); return; }
+      let out;
+      try{
+        const tx = db.transaction(MEDIA_STORE, mode);
+        const st = tx.objectStore(MEDIA_STORE);
+        out = fn(st);
+        tx.oncomplete = () => resolve(out && "result" in out ? out.result : out);
+        tx.onerror = () => reject(tx.error || new Error("Error IndexedDB"));
+        tx.onabort = () => reject(tx.error || new Error("IndexedDB abortado"));
+      }catch(e){ reject(e); }
+    }));
+  }
+  function mediaPutMany(pares){   // [[clave, dataUrl], ...]
+    if (!pares.length) return Promise.resolve();
+    return mediaTx("readwrite", st => { pares.forEach(([k, v]) => st.put(v, k)); });
+  }
+  function mediaGet(k){ return mediaTx("readonly", st => st.get(k)).catch(() => ""); }
+  function mediaKeys(){ return mediaTx("readonly", st => st.getAllKeys()).catch(() => null); }
+  function mediaDelMany(keys){
+    if (!keys.length) return Promise.resolve();
+    return mediaTx("readwrite", st => { keys.forEach(k => st.delete(k)); }).catch(() => {});
+  }
+  function esDataUrl(v){ return typeof v === "string" && v.slice(0, 5) === "data:" && v.length > 100; }
+  function esRefMedia(v){ return typeof v === "string" && v.slice(0, MEDIA_PREF.length) === MEDIA_PREF; }
+  // Recorre los campos de imagen de un registro: fotos de ítems, firmas y foto de presencia.
+  function camposMedia(rec, cb){
+    (rec.groups || []).forEach((g, gi) => (g.items || []).forEach((it, ii) => cb(it, "photo", "g" + gi + "_" + ii)));
+    Object.keys(rec.signatures || {}).forEach(k => {
+      const sd = rec.signatures[k] || {};
+      cb(sd, "dataUrl", "sig_" + k);
+      cb(sd, "photo", "sigfoto_" + k);
+    });
+  }
+  // Copia "liviana" del registro: las imágenes quedan en IndexedDB y aquí solo la referencia.
+  function aliviarRegistro(rec, pares){
+    const c = JSON.parse(JSON.stringify(rec));
+    camposMedia(c, (obj, campo, ruta) => {
+      const v = obj[campo];
+      if (!esDataUrl(v)) return;
+      const k = rec.id + "/" + ruta + "/" + v.length;
+      pares.push([k, v]);
+      obj[campo] = MEDIA_PREF + k;
+    });
+    return c;
+  }
+  // Copia "completa" del registro, con las imágenes de vuelta (para PDF, Excel y la vista de detalle).
+  async function hidratar(rec){
+    const c = JSON.parse(JSON.stringify(rec));
+    const tareas = [];
+    camposMedia(c, (obj, campo) => {
+      const v = obj[campo];
+      if (esRefMedia(v)) tareas.push(mediaGet(v.slice(MEDIA_PREF.length)).then(d => { obj[campo] = d || ""; }));
+    });
+    await Promise.all(tareas);
+    return c;
+  }
+  // Borra de IndexedDB las imágenes que ya no pertenecen a ningún registro ni al borrador.
+  async function limpiarMediaHuerfana(recs){
+    const vivas = {};
+    (recs || getRecords()).forEach(r => camposMedia(r, (obj, campo) => { const v = obj[campo]; if (esRefMedia(v)) vivas[v.slice(MEDIA_PREF.length)] = 1; }));
+    const keys = await mediaKeys();
+    if (!keys) return;
+    await mediaDelMany(keys.filter(k => !vivas[k] && String(k).indexOf("draft/") !== 0));
+  }
+  // Guarda la lista completa de registros: primero las imágenes en IndexedDB, después el texto.
+  // Devuelve true si quedó guardado. Si IndexedDB falla, guarda como antes (todo en localStorage).
+  async function guardarRegistros(arr){
+    const pares = [];
+    const livianos = arr.map(r => aliviarRegistro(r, pares));
+    let enIdb = true;
+    try{ await mediaPutMany(pares); }catch(e){ console.warn("IndexedDB no disponible, se guarda como antes:", e); enIdb = false; }
+    const ok = setRecords(enIdb ? livianos : arr);
+    if (ok && enIdb) limpiarMediaHuerfana(livianos).catch(() => {});
+    return ok;
+  }
+  // Pasa a IndexedDB las fotos de los registros guardados con versiones anteriores
+  // (libera el espacio de localStorage la primera vez que abre la v3.7.0).
+  async function migrarMediaAntigua(){
+    const recs = getRecords();
+    let hay = false;
+    recs.forEach(r => camposMedia(r, (obj, campo) => { if (esDataUrl(obj[campo])) hay = true; }));
+    if (!hay) return false;
+    const ok = await guardarRegistros(recs);
+    return ok;
+  }
+  // Imagen para la vista de Archivo: si es referencia, se carga al abrir el detalle.
+  function srcMedia(v){ return esRefMedia(v) ? "" : (v || ""); }
+  function attrMedia(v){ return esRefMedia(v) ? ' data-media="' + esc(v.slice(MEDIA_PREF.length)) + '"' : ""; }
+  function cargarImagenesDe(el){
+    el.querySelectorAll("img[data-media]").forEach(img => {
+      const k = img.getAttribute("data-media");
+      img.removeAttribute("data-media");
+      mediaGet(k).then(d => { if (d) img.src = d; });
+    });
+  }
+  // v3.6.1: si el almacenamiento del teléfono está lleno, localStorage lanza un error.
+  // Antes ese error no se atrapaba: el botón Guardar no hacía nada y no avisaba nada.
+  function setRecords(arr){
+    try {
+      localStorage.setItem("qaqc_records", JSON.stringify(arr));
+      return true;
+    } catch(e){
+      console.error("No se pudo guardar en el dispositivo:", e);
+      return false;
+    }
+  }
+  function avisoMemoriaLlena(){
+    showBlockingAlert("⚠ MEMORIA DEL TELÉFONO LLENA / 手机存储已满",
+      '<div style="font-size:13px;margin-bottom:8px">El registro <b>NO se guardó</b>: el almacenamiento de la app está lleno. <b>No toques «Limpiar»</b>, lo diligenciado sigue aquí.</div>'
+      + '<div style="font-size:13px;margin-bottom:8px">Para liberar espacio: ve a <b>Archivo</b>, toca <b>«Descargar Excel»</b> y <b>«Descargar PDF»</b> de los registros antiguos para conservarlos, elimínalos de la app y vuelve a tocar <b>Guardar registro</b>.</div>'
+      + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">记录未保存：存储已满。请勿点击"清空"。请在"档案"中导出并删除旧记录后，再次点击"保存记录"。</div>');
+  }
 
   function collectRecord(){
     const groups = GRUPOS.map((g, gi) => ({
@@ -1836,6 +2022,7 @@
       signatures: Object.assign({}, sigState),
       capturedAt: nowStamp(),
       appVersion: APP_VERSION,
+      origenApp: origenApp(),   // v3.6.3: Netlify / GitHub, para saber qué versión usó el inspector
       pasos: (function(){ const fi = stepFactorInfo();   // v3.4: resumen del contador
         return {modo: "lectura", referencia: REF.ref || stepSegRef || stepRefActual(), factor: fi.f, origenFactor: fi.origen, total: stepCount, alertasVelocidad: stepVelAlerts, interrupciones: stepInterrupciones, segundosSinContar: stepSegPerdidos,
                 lecturaInicial: REF.base, series: REF.series.slice()}; })()
@@ -1851,7 +2038,7 @@
         const pillClass = it.status === "Cumple" ? "ok" : it.status === "No Cumple" ? "bad" : it.status === "N/A" ? "na" : "blank";
         const pillTxt = it.status || "—";
         const distCaption = it.photo && it.steps ? `<div class="thumb-caption">📍≈${it.distanceM}m</div>` : "";
-        const img = it.photo ? `<div class="detail-img-wrap">${distCaption}<img src="${it.photo}" alt="evidencia"></div>` : "";
+        const img = it.photo ? `<div class="detail-img-wrap">${distCaption}<img src="${srcMedia(it.photo)}"${attrMedia(it.photo)} alt="evidencia" loading="lazy"></div>` : "";
         const obs = it.obs ? `<span class="dobs">${esc(it.obs)}${it.obsEditadaTs ? ` <span style="font-size:11px;opacity:.75">· ✏️ editada en oficina ${esc(it.obsEditadaTs)}</span>` : ""}</span>` : "";
         const dist = it.steps ? (it.stepsRef
           ? `<span class="dobs">📍 ${it.steps} pasos ≈ ${it.distanceM} m desde ${esc(it.stepsRef)} / 距参考点约${it.distanceM}米${it.stepsDudoso ? " ⚠ conteo dudoso / 计数可疑" : ""}</span>`
@@ -1868,12 +2055,12 @@
     const sigWindowOpen = canCompleteSignatures(rec);
     const sigStrip = SIGNERS.map(s => {
       const sd = rec.signatures[s.key] || {};
-      const img = firmaValida(sd) ? `<img src="${sd.dataUrl}">`
+      const img = firmaValida(sd) ? `<img src="${srcMedia(sd.dataUrl)}"${attrMedia(sd.dataUrl)}>`
         : `<div style="width:120px;height:44px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:6px"></div>`;
       const optTxt = (!sd.dataUrl && s.optional) ? " · opcional / 可选" : "";
       // v3.5: miniatura de foto de presencia del supervisor
       const fotoSup = (s.key === "supervisor" && sd.photo)
-        ? `<img src="${sd.photo}" style="width:44px;height:44px;border-radius:6px;object-fit:cover;margin-left:4px" title="Foto presencia">` : "";
+        ? `<img src="${srcMedia(sd.photo)}"${attrMedia(sd.photo)} style="width:44px;height:44px;border-radius:6px;object-fit:cover;margin-left:4px" title="Foto presencia">` : "";
       return `<div class="sigmini">${img}${fotoSup}<div>${esc(s.es)}${sd.name ? " — " + esc(sd.name) : ""}${sd.ts ? " · " + esc(sd.ts) : ""}${optTxt}</div></div>`;
     }).join("");
 
@@ -1956,12 +2143,26 @@
     document.getElementById("idRegistroVal").textContent = headerState.id;
   }
 
-  document.getElementById("btnReset").addEventListener("click", () => {
-    if (confirm("¿Limpiar todo el formulario actual? / 清空当前表单？")) resetForm();
+  document.getElementById("btnReset").addEventListener("click", async () => {
+    if (await confirmar("¿Limpiar todo el formulario actual? Se borra lo diligenciado.\n\n清空当前表单？", "Sí, limpiar / 清空", "No, volver / 返回")) resetForm();
   });
 
-  document.getElementById("btnSubmit").addEventListener("click", () => {
+  // v3.6.2: el guardado nunca puede terminar en silencio. Si algo falla (memoria, un dato
+  // inesperado, lo que sea), se muestra una ventana con el motivo y la versión, para que el
+  // inspector pueda reportarlo con una foto de la pantalla.
+  let _guardadoOK = false;
+  async function intentarGuardarRegistro(){
+    _guardadoOK = false;
     const warn = document.getElementById("submitWarn");
+    // v3.7.0: con el Maestro de ejemplo no se emite un informe (paneles, inspectores y equipos ficticios).
+    // Pasa cuando se borró la app o los datos del navegador: hay que volver a cargar el Maestro real.
+    if (!getMaestroMeta()){
+      showBlockingAlert("⚠ MAESTRO DE EJEMPLO / 示例主数据",
+        '<div style="font-size:13px;margin-bottom:8px">La app está con los <b>datos de ejemplo</b>, no con el Maestro real: el panel, el inspector y el equipo de este formulario <b>no son reales</b>, así que el registro <b>no se guarda</b>.</div>'
+        + '<div style="font-size:13px;margin-bottom:8px">Ve a la pestaña <b>Maestro</b> y carga el archivo <b>MAESTRO_PANELES</b>. Lo diligenciado queda como borrador.</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">当前为示例数据，不能保存。请在“主表”中加载正式主数据文件。</div>');
+      return;
+    }
     // Todo "No cumple" debe llevar observación y evidencia fotográfica:
     // si falta alguna de las dos, NO se guarda el registro.
     const ncSinObs  = itemState.filter(s => s.status === "No Cumple" && !(s.obs || "").trim());
@@ -1989,13 +2190,33 @@
       return;
     }
 
+    // v3.7.0: distancia del nicho eléctrico mayor que el estándar (70 m) marcada como Cumple
+    {
+      const fuera = itemState.find(s => s.status === "Cumple" && excedeMax(s) != null);
+      if (fuera){
+        const d = excedeMax(fuera);
+        const marcar = await preguntar("⚠ FUERA DE ESTÁNDAR / 超出标准",
+          '<div style="font-size:13px;margin-bottom:6px">Ítem <b>' + (fuera.gi + 1) + '.' + fuera.idx + '</b>: escribiste <b>' + d + ' m</b> y el estándar es <b>máximo ' + fuera.maxM + ' m</b>, pero está marcado <b>Cumple</b>.</div>'
+          + '<div style="font-size:13px;margin-bottom:6px">Si la medida es correcta, es un <b>No cumple</b> (lleva foto). Si la escribiste mal, corrígela.</div>'
+          + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">距离超过标准最大' + fuera.maxM + '米，应为“不符合”。</div>',
+          "Marcar No cumple / 标为不符合", "Corregir la distancia / 修改距离");
+        const row = document.querySelector('.item-row[data-uid="' + fuera.uid + '"]');
+        if (marcar && row){ const b = row.querySelector('.status-btn[data-val="No Cumple"]'); if (b) b.click(); }
+        if (row){ row.scrollIntoView({behavior:"smooth", block:"center"}); if (!marcar){ const o = row.querySelector('[data-role="obs"]'); if (o) o.focus(); } }
+        return;
+      }
+    }
     // v3.6.0: descripción débil en No cumple (regla de revision.js de Inspección) -- aviso, no bloquea
     {
       const deb = itemState.filter(s => s.status === "No Cumple" && revCalidad(s.obs, s.es));
       if (deb.length){
         const lista = deb.slice(0, 6).map(s => (s.gi + 1) + "." + s.idx).join(", ") + (deb.length > 6 ? " +" + (deb.length - 6) : "");
-        if (!confirm("Descripción débil en No cumple: ítem " + lista + ".\n\n" + revCalidad(deb[0].obs, deb[0].es) +
-            "\n\nAceptar = guardar así (podrás corregirla en Archivo → «Editar observaciones No cumple» dentro del turno).\nCancelar = volver a mejorarla.\n\n不符合项描述过于简单。确定=照此保存；取消=返回修改。")){
+        const seguir = await preguntar("✏️ DESCRIPCIÓN MUY CORTA / 描述过于简单",
+          '<div style="font-size:13px;margin-bottom:6px">No cumple en: <b>ítem ' + esc(lista) + '</b>.</div>'
+          + '<div style="font-size:13px;margin-bottom:6px">' + esc(revCalidad(deb[0].obs, deb[0].es)) + '</div>'
+          + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">不符合项描述过于简单。</div>',
+          "Guardar así / 照此保存", "Volver a mejorarla / 返回修改");
+        if (!seguir){
           const row = document.querySelector('.item-row[data-uid="' + deb[0].uid + '"]');
           if (row){ row.scrollIntoView({behavior:"smooth", block:"center"}); const o = row.querySelector('[data-role="obs"]'); if (o) o.focus(); }
           return;
@@ -2003,7 +2224,13 @@
       }
     }
     const unanswered = itemState.filter(s => !s.status).length;
-    if (unanswered > 0 && !confirm(`${unanswered} ítem(s) sin diligenciar. ¿Guardar de todas formas? / 还有 ${unanswered} 项未填写，仍要提交吗？`)) return;
+    if (unanswered > 0){
+      const seguir = await preguntar("ÍTEMS SIN DILIGENCIAR / 未填写项",
+        '<div style="font-size:13px;margin-bottom:6px">Quedan <b>' + unanswered + ' ítem(s)</b> sin marcar Cumple, No cumple o N/A.</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">还有 ' + unanswered + ' 项未填写。</div>',
+        "Guardar de todas formas / 仍要保存", "Volver al formulario / 返回表单");
+      if (!seguir) return;
+    }
 
     // v3.5.3: si falta la firma del supervisor y el turno elegido ya terminó, avisar ANTES de guardar:
     // después de guardar ya no se podría completar (la firma queda "vencida").
@@ -2011,19 +2238,57 @@
       const faltan = SIGNERS.filter(s => !s.optional && !firmaValida(sigState[s.key]));
       const winNow = shiftWindowForRecord(headerState);
       if (faltan.length && winNow && new Date() > winNow.end){
-        if (!confirm("El turno elegido (" + (headerState.turno || "") + " del " + (headerState.fecha || "") + ") ya terminó: " +
-            faltan.map(s => s.es).join(", ") + " NO se podrá completar después.\n\nRevise Fecha y Turno, o firme ahora. ¿Guardar de todas formas?\n\n" +
-            "所选班次已结束，之后将无法补签。请检查日期和班次，或现在签名。仍要保存吗？")) return;
+        const seguir = await preguntar("⚠ EL TURNO YA TERMINÓ / 班次已结束",
+          '<div style="font-size:13px;margin-bottom:6px">Turno <b>' + esc(headerState.turno || "") + '</b> del <b>' + esc(headerState.fecha || "") + '</b>: '
+          + esc(faltan.map(s => s.es).join(", ")) + ' <b>NO se podrá completar después</b>.</div>'
+          + '<div style="font-size:13px;margin-bottom:6px">Revise Fecha y Turno, o firme ahora.</div>'
+          + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">所选班次已结束，之后将无法补签。</div>',
+          "Guardar de todas formas / 仍要保存", "Volver y revisar / 返回检查");
+        if (!seguir) return;
       }
     }
     const rec = collectRecord();
     warn.textContent = "";
     const recs = getRecords();
+    // v3.7.0: el ID debe ser único (eliminar, firmar y las fotos se ubican por ID).
+    // Si ya existe, se corre 1 segundo, conservando el formato INS-AAAAMMDD-HHMMSS que lee el agente.
+    {
+      const usados = {}; recs.forEach(r => { usados[r.id] = 1; });
+      let id = rec.id, m = /^INS-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(id || "");
+      if (usados[id] && m){
+        let d = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]);
+        while (usados[id]){
+          d = new Date(d.getTime() + 1000);
+          id = "INS-" + d.getFullYear() + String(d.getMonth()+1).padStart(2,"0") + String(d.getDate()).padStart(2,"0")
+             + "-" + String(d.getHours()).padStart(2,"0") + String(d.getMinutes()).padStart(2,"0") + String(d.getSeconds()).padStart(2,"0");
+        }
+        rec.id = id; if (rec.header) rec.header.id = id;
+      }
+    }
     recs.unshift(rec);
-    setRecords(recs);
+    if (!(await guardarRegistros(recs))){   // v3.7.0: fotos a IndexedDB, texto a localStorage
+      // v3.6.1: el borrador ya no hace falta si el registro se guarda: se libera y se reintenta una vez.
+      try{ localStorage.removeItem(DRAFT_KEY); }catch(e){}
+      if (!(await guardarRegistros(recs))){ avisoMemoriaLlena(); return; }   // no se perdió nada: el formulario sigue completo
+    }
+    _guardadoOK = true;
     // v3.2: la firma del supervisor/líder puede completarse después, dentro del turno (día/noche).
     const supPend = SIGNERS.filter(s => !s.optional && !firmaValida(rec.signatures[s.key]));   // v3.5.1
     const win = shiftWindowForRecord(rec.header);
+    if (supPend.length && win && new Date() <= win.end){
+      // v3.7.0: ofrecer la firma de una vez (antes había que buscar el botón en Archivo)
+      resetForm();
+      renderArchive();
+      setLocalTab("archivo");
+      const hastaTxt = String(win.end.getDate()).padStart(2,"0") + "/" + String(win.end.getMonth()+1).padStart(2,"0") + " " + String(win.end.getHours()).padStart(2,"0") + ":" + String(win.end.getMinutes()).padStart(2,"0");
+      const ahora = await preguntar("✅ REGISTRO GUARDADO / 记录已保存",
+        '<div style="font-size:13px;margin-bottom:8px">Falta: <b>' + esc(supPend.map(s => s.es).join(", ")) + '</b>.</div>'
+        + '<div style="font-size:13px;margin-bottom:8px">Si la persona está contigo, firma ahora (con la foto de presencia). Si no, queda pendiente en <b>Archivo → «✍️ Completar firmas»</b> hasta <b>' + esc(hastaTxt) + '</b> (fin del turno).</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">可现在补签，或在“已保存”中于班次结束前补签。</div>',
+        "✍️ Firmar ahora / 现在签名", "Más tarde / 稍后");
+      if (ahora){ const r = getRecords().find(x => x.id === rec.id); if (r) openCompleteSignaturesModal(r); }
+      return;
+    }
     if (supPend.length && win){
       const hasta = win.end.getFullYear() + "-" + String(win.end.getMonth()+1).padStart(2,"0") + "-" + String(win.end.getDate()).padStart(2,"0")
         + " " + String(win.end.getHours()).padStart(2,"0") + ":" + String(win.end.getMinutes()).padStart(2,"0");
@@ -2034,6 +2299,26 @@
     resetForm();
     renderArchive();
     setLocalTab("archivo");
+  }
+  document.getElementById("btnSubmit").addEventListener("click", async () => {
+    const btn = document.getElementById("btnSubmit");
+    if (btn.dataset.guardando === "1") return;        // evita dobles toques
+    btn.dataset.guardando = "1";
+    try {
+      await intentarGuardarRegistro();
+    } catch(e){
+      console.error("Fallo al guardar:", e);
+      try{ localStorage.setItem("qaqc_ultimo_error", JSON.stringify({ts: nowStamp(), v: APP_VERSION, msg: String(e && e.message || e)})); }catch(_){}
+      showBlockingAlert(_guardadoOK ? "⚠ AVISO AL TERMINAR / 保存后提示" : "⚠ NO SE PUDO GUARDAR / 无法保存",
+        (_guardadoOK
+          ? '<div style="font-size:13px;margin-bottom:8px">El registro <b>SÍ quedó guardado</b>: revísalo en <b>Archivo</b> y <b>no lo vuelvas a diligenciar</b>. Falló algo al refrescar la pantalla.</div>'
+          : '<div style="font-size:13px;margin-bottom:8px">El registro <b>NO se guardó</b>. <b>No toques «Limpiar»</b>: lo que diligenciaste sigue aquí.</div>')
+        + '<div style="font-size:13px;margin-bottom:8px">Toma una <b>foto de esta pantalla</b> y envíala al responsable de la app.</div>'
+        + '<div style="font-size:12px;background:var(--surface-2,#22313D);border-radius:8px;padding:8px;font-family:monospace;word-break:break-word">App v' + esc(APP_VERSION) + ' · ' + esc(origenApp()) + '<br>' + esc(String(e && e.message || e)).slice(0,200) + '</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD);margin-top:8px">记录未保存。请勿点击"清空"，并把本屏幕拍照发给应用负责人。</div>');
+    } finally {
+      btn.dataset.guardando = "";
+    }
   });
 
   /* ============================================================
@@ -2156,6 +2441,30 @@
   /* v3.6.0 · Calidad de la descripción (misma regla de revision.js de Inspección v4.12):
      un No cumple con menos de 4 palabras o 12 letras, o que solo repite el texto del ítem,
      recibe un aviso. Nunca bloquea. */
+  /* v3.7.0: ítems con distancia máxima de estándar (nicho eléctrico <= 70 m).
+     Lee el mayor número que el inspector escriba en la observación. */
+  function distanciaEscrita(txt){
+    const nums = (String(txt||"").replace(/,/g, ".").match(/\d+(\.\d+)?/g) || []).map(Number).filter(n => n > 0 && n < 2000);
+    return nums.length ? Math.max.apply(null, nums) : null;
+  }
+  function excedeMax(state){
+    const d = distanciaEscrita(state.obs);
+    return (state.maxM && d != null && d > state.maxM) ? d : null;
+  }
+  function maxChip(row, state){
+    const chip = row.querySelector('[data-role="max-chip"]'); if (!chip) return;
+    const d = excedeMax(state);
+    if (d != null && state.status !== "No Cumple"){
+      chip.innerHTML = "⚠ " + d + " m supera el estándar (máximo " + state.maxM + " m): marca <b>No cumple</b> / 超过标准最大" + state.maxM + "米，请选择不符合";
+      chip.style.color = "var(--bad-ink, #e5484d)"; chip.style.fontWeight = "700";
+    } else if (d != null){
+      chip.textContent = "⚠ " + d + " m — supera el máximo de " + state.maxM + " m / 超过最大" + state.maxM + "米";
+      chip.style.color = "var(--bad-ink, #e5484d)"; chip.style.fontWeight = "600";
+    } else {
+      chip.textContent = "Estándar: máximo " + state.maxM + " m / 标准：最大" + state.maxM + "米";
+      chip.style.color = "var(--ink-soft)"; chip.style.fontWeight = "";
+    }
+  }
   const REV_MIN_PALABRAS = 4, REV_MIN_LETRAS = 12;
   function revNorm(t){ t = String(t == null ? "" : t).toLowerCase(); try{ t = t.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }catch(e){} return t; }
   function revCalidad(desc, itemEs){
@@ -2189,7 +2498,7 @@
       <div class="sig-card" data-ref="${x.gi}_${x.ii}" style="display:grid;gap:6px">
         <div style="font-size:12px;color:var(--ink-soft)">${esc(x.g.es)} · ítem ${x.ii+1}</div>
         <div style="font-weight:600;font-size:14px">${esc(x.it.es)}</div>
-        ${x.it.photo ? `<img src="${x.it.photo}" alt="evidencia" style="width:100%;max-height:150px;object-fit:cover;border-radius:8px">` : ""}
+        ${x.it.photo ? `<img src="${srcMedia(x.it.photo)}"${attrMedia(x.it.photo)} alt="evidencia" style="width:100%;max-height:150px;object-fit:cover;border-radius:8px">` : ""}
         ${x.it.obsEditadaTs ? `<div style="font-size:11px;color:var(--ink-soft)">Original en campo: ${esc(x.it.obsOriginal || "")} · editada ${esc(x.it.obsEditadaTs)}</div>` : ""}
         <label style="font-size:12px;color:var(--ink-soft)">Observación / 备注</label>
         <textarea data-role="obs-edit" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--ink);font:inherit">${esc(x.it.obs || "")}</textarea>
@@ -2203,6 +2512,7 @@
       const ta = c.querySelector('[data-role="obs-edit"]');
       ta.addEventListener("input", () => revChip(ta, itemEs)); revChip(ta, itemEs);
     });
+    cargarImagenesDe(body);   // v3.7.0
     document.getElementById("obsModalBackdrop").hidden = false;
   }
   function closeEditObsModal(){
@@ -2216,7 +2526,7 @@
     document.getElementById("obsModalClose").addEventListener("click", closeEditObsModal);
     document.getElementById("obsModalCancel").addEventListener("click", closeEditObsModal);
     bd.addEventListener("click", e => { if (e.target.id === "obsModalBackdrop") closeEditObsModal(); });
-    document.getElementById("obsModalSave").addEventListener("click", () => {
+    document.getElementById("obsModalSave").addEventListener("click", async () => {
       const recs = getRecords();
       const idx = recs.findIndex(r => r.id === editObsRecordId);
       if (idx === -1){ toast("No se encontró el registro / 未找到该记录"); closeEditObsModal(); return; }
@@ -2251,7 +2561,7 @@
         it.obs = nuevo; it.obsEditadaTs = ts; cambios++;
       });
       if (!cambios){ toast("No hay cambios para guardar / 没有修改"); return; }
-      setRecords(recs);
+      if (!(await guardarRegistros(recs))){ avisoMemoriaLlena(); return; }
       renderArchive();
       closeEditObsModal();
       toast(cambios + " observación(es) actualizada(s) / 已更新备注");
@@ -2270,7 +2580,7 @@
   document.getElementById("sigModalBackdrop").addEventListener("click", (e) => {
     if (e.target.id === "sigModalBackdrop") closeCompleteSignaturesModal();
   });
-  document.getElementById("sigModalSave").addEventListener("click", () => {
+  document.getElementById("sigModalSave").addEventListener("click", async () => {
     const newlySigned = Object.keys(completeSigState).filter(k => firmaValida(completeSigState[k]));   // v3.5.1
     if (!newlySigned.length){ toast("No hay firmas nuevas para guardar / 没有新的签名可保存"); return; }
     const recs = getRecords();
@@ -2283,7 +2593,7 @@
       if (k === "supervisor"){ nuevo.photo = completeSigState[k].photo || ""; }
       recs[idx].signatures[k] = nuevo;
     });
-    setRecords(recs);
+    if (!(await guardarRegistros(recs))){ avisoMemoriaLlena(); return; }
     renderArchive();
     toast(newlySigned.length + " firma(s) guardada(s) / 已保存签名");
     closeCompleteSignaturesModal();
@@ -2347,13 +2657,15 @@
         <br><span style="opacity:.8">尚无记录，请在"新建"标签中填写并提交一条记录。</span></div>`;
     } else {
       list.innerHTML = recs.map(recordCardHTML).join("");
+      // v3.7.0: las fotos se traen de IndexedDB solo al abrir "Ver detalle"
+      list.querySelectorAll("details").forEach(d => d.addEventListener("toggle", () => { if (d.open) cargarImagenesDe(d); }));
       list.querySelectorAll("[data-act]").forEach(btn => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const id = btn.dataset.id;
           const act = btn.dataset.act;
           if (act === "delete"){
-            if (!confirm("¿Eliminar este registro? / 删除这条记录？")) return;
-            setRecords(getRecords().filter(r => r.id !== id));
+            if (!(await confirmar("¿Eliminar este registro del teléfono? Asegúrate de haber enviado su PDF.\n\n删除这条记录？", "Sí, eliminar / 删除", "Cancelar / 取消"))) return;
+            await guardarRegistros(getRecords().filter(r => r.id !== id));
             renderArchive();
             return;
           }
@@ -2376,6 +2688,10 @@
       <div class="stat"><div class="num mono">${recs.reduce((a,r)=>a+r.totals.noCumple,0)}</div><div class="lbl">Hallazgos NC / 不符合项</div></div>
       <div class="stat"><div class="num mono">${getMaestroMeta() ? "Real" : "Ejemplo"}</div><div class="lbl">Maestro / 主数据</div></div>
     `;
+    // v3.7.0: ahora caben muchos registros; se recuerda que lo que solo está en el teléfono no está entregado
+    if (recs.length >= 15){
+      statsRow.insertAdjacentHTML("beforeend", `<div class="stat" style="grid-column:1/-1;border-color:var(--accent,#F2701D)"><div class="lbl" style="font-size:12.5px;color:var(--ink)">📤 Tienes <b>${recs.length}</b> registros en el teléfono. Descarga y envía sus PDF; después elimina los ya entregados. <span class="zh">手机中有 ${recs.length} 条记录，请导出发送后删除已交付的记录。</span></div></div>`);
+    }
   }
 
   /* ============================================================
@@ -2481,7 +2797,7 @@
   function buildHallazgosRows(recs){
     const header = ["ID Hallazgo","ID Registro","Fecha","Labor (panel)","Turno","Guardia","Inspector",
                      "Grupo","Estandar (No Cumple)","标准 (不符合)","Observacion","Foto","Estado cierre",
-                     "Pasos desde ingreso","Distancia estimada (m)","Medida en foto (cm)","Que se midio","Version app","Punto de referencia","Conteo dudoso","Obs editada en oficina","Obs original (campo)","Lectura contador","Lectura inicial (punto)"];
+                     "Pasos desde ingreso","Distancia estimada (m)","Medida en foto (cm)","Que se midio","Version app","Origen app","Punto de referencia","Conteo dudoso","Obs editada en oficina","Obs original (campo)","Lectura contador","Lectura inicial (punto)"];
     const rows = [header];
     let seq = 0;
     const hallazgosConFoto = [];
@@ -2496,7 +2812,7 @@
                        it.photo ? "FOTO_ADJUNTA" : "Sin foto", "PENDIENTE",
                        it.steps || "", it.distanceM == null ? "" : it.distanceM,
                        it.measureCm == null ? "" : it.measureCm, it.measureLabel || "",
-                       rec.appVersion || "anterior a 3.1",
+                       rec.appVersion || "anterior a 3.1", rec.origenApp || "",
                        it.steps ? (it.stepsRef || "Ingreso (versión anterior)") : "",
                        it.steps ? (it.stepsDudoso ? "SI" : "NO") : "",
                        it.obsEditadaTs ? "SI " + it.obsEditadaTs : "NO", it.obsEditadaTs ? (it.obsOriginal || "") : "",
@@ -2510,8 +2826,9 @@
   }
 
   async function exportAllXLSX(){
-    const recs = getRecords();
+    let recs = getRecords();
     if (!recs.length){ toast("No hay registros / 没有记录"); return; }
+    recs = await Promise.all(recs.map(hidratar));   // v3.7.0: imágenes desde IndexedDB
     const ok = await ensureXLSX();
     const regRows = buildRegistroRows(recs);
     const {rows: ncRows, hallazgosConFoto} = buildHallazgosRows(recs);
@@ -2544,6 +2861,7 @@
   }
 
   async function exportOneXLSX(rec){
+    rec = await hidratar(rec);   // v3.7.0: imágenes desde IndexedDB
     const ok = await ensureXLSX();
     const regRows = buildRegistroRows([rec]);
     const {rows: ncRows, hallazgosConFoto} = buildHallazgosRows([rec]);
@@ -2862,7 +3180,9 @@
         try{ doc.addImage(sd.dataUrl, "PNG", x+3, y+11, fotoPres ? sigW-22 : sigW-6, 13.5); } catch(e){}
       } else {
         setEs(8); doc.setTextColor(190,195,199);
-        doc.text(s.optional ? "No firmado (opcional)" : "Sin firmar / 未签名", x+3, y+20);
+        // v3.7.0: el chino va con su fuente (antes salía como "S i n  f i r m a r / g*{~T")
+        doc.text(s.optional ? "No firmado (opcional)" : "Sin firmar", x+3, y+20);
+        if (!s.optional && hasZh){ setZh(7.5); doc.setTextColor(190,195,199); doc.text("未签名", x+3 + doc.getTextWidth("Sin firmar ") + 1, y+20); }
       }
       setEs(7.4, "normal"); doc.setTextColor(90,100,110);
       const ownerLines = doc.splitTextToSize(sd.name || "—", fotoPres ? sigW-22 : sigW-6);
@@ -2870,6 +3190,19 @@
       if (sd.ts){ setEs(6.6); doc.setTextColor(150,158,165); doc.text(sd.ts, x+3, y+32); }
     });
     y += 38;
+    // v3.7.0: si falta una firma obligatoria, el PDF dice dónde y hasta cuándo se completa
+    {
+      const faltan = SIGNERS.filter(s => !s.optional && !firmaValida(rec.signatures[s.key] || {}));
+      if (faltan.length){
+        const w = shiftWindowForRecord(rec.header);
+        const hasta = w ? (String(w.end.getDate()).padStart(2,"0") + "/" + String(w.end.getMonth()+1).padStart(2,"0") + " " + String(w.end.getHours()).padStart(2,"0") + ":" + String(w.end.getMinutes()).padStart(2,"0")) : "";
+        ensureSpace(10);
+        setEs(7.4, "italic"); doc.setTextColor(180,90,40);
+        // (no empieza con la palabra "Firma": el agente de la BD ubica las columnas de firma por esa palabra)
+        doc.text("Pendiente: " + faltan.map(s => s.es.replace(/^Firma /, "firma del ")).join(", ") + ". Se completa en la app, Archivo > Completar firmas" + (hasta ? ", hasta " + hasta + " (fin del turno)." : "."), M, y);
+        y += 6;
+      }
+    }
 
     // ---- Pie de página (todas las páginas) ----
     const pageCount = doc.internal.getNumberOfPages();
@@ -2877,13 +3210,14 @@
       doc.setPage(p);
       setEs(7.4, "normal"); doc.setTextColor(160,167,173);
       doc.text(`Página ${p} / ${pageCount}`, PW-M, PH-8, {align:"right"});
-      doc.text(`QAQC Paneles · Capturado con app v${rec.appVersion || "anterior a 3.1"} · Generado ${nowStamp()}`, M, PH-8);
+      doc.text(`QAQC Paneles · Capturado con app v${rec.appVersion || "anterior a 3.1"}${rec.origenApp ? " (" + rec.origenApp + ")" : ""} · Generado ${nowStamp()}`, M, PH-8);
     }
 
     return doc;
   }
 
   async function downloadRecordPDF(rec){
+    rec = await hidratar(rec);   // v3.7.0: imágenes desde IndexedDB
     const ok = await ensurePDF();
     if (!ok){
       toast("Necesitas conexión a internet para generar el PDF la primera vez / 首次生成PDF需要联网");
@@ -2935,7 +3269,8 @@
     try{
       const zip = new JSZip();
       const usedNames = {};
-      for (const rec of recs){
+      for (const recL of recs){
+        const rec = await hidratar(recL);   // v3.7.0: de a uno, para no cargar todas las fotos a la vez
         const doc = buildRecordPDF(rec);
         let name = fileBase(rec) + ".pdf";
         if (usedNames[name] != null){
@@ -2962,14 +3297,14 @@
     if (!recs.length){ toast("No hay registros / 没有记录"); return; }
     downloadCSV(buildRegistroRows(recs), "BD_QAQC_Paneles_" + todayISO() + ".csv");
   });
-  document.getElementById("btnDeleteAll").addEventListener("click", () => {
+  document.getElementById("btnDeleteAll").addEventListener("click", async () => {
     const recs = getRecords();
     if (!recs.length){ toast("No hay registros / 没有记录"); return; }
-    if (!confirm(
+    if (!await confirmar(
       `¿Eliminar los ${recs.length} registros guardados en este dispositivo? Asegúrate de haberlos exportado antes (PDF/Excel) -- esta acción no se puede deshacer.\n` +
       `确定删除本设备上保存的 ${recs.length} 条记录吗？请确认已导出（PDF/Excel）-- 此操作无法撤销。`
-    )) return;
-    setRecords([]);
+    , "Sí, eliminar todos / 全部删除", "Cancelar / 取消")) return;
+    await guardarRegistros([]);
     renderArchive();
     toast("Registros eliminados / 记录已删除");
   });
@@ -3009,8 +3344,8 @@
     toast("Sin conexión — se descargó como CSV");
   });
 
-  document.getElementById("btnResetMaestro").addEventListener("click", () => {
-    if (!confirm("¿Restablecer a los datos de ejemplo? Se perderá el maestro cargado. / 恢复为示例数据？已上传的主数据将丢失。")) return;
+  document.getElementById("btnResetMaestro").addEventListener("click", async () => {
+    if (!(await confirmar("¿Restablecer a los datos de ejemplo? Se perderá el Maestro cargado y no podrás guardar inspecciones hasta volver a cargarlo.\n\n恢复为示例数据？已上传的主数据将丢失。"))) return;
     localStorage.removeItem("qaqc_maestro");
     localStorage.removeItem("qaqc_maestro_meta");
     localStorage.removeItem("qaqc_maestro_derive");
@@ -3338,8 +3673,8 @@
     if (Date.now() - last > PIN_TIMEOUT_MS) showPinScreen("unlock");
   }
 
-  function pinWipeDeviceData(){
-    setRecords([]);
+  async function pinWipeDeviceData(){
+    await guardarRegistros([]);
     localStorage.removeItem("qaqc_maestro");
     localStorage.removeItem("qaqc_maestro_meta");
     localStorage.removeItem("qaqc_maestro_derive");
@@ -3399,13 +3734,13 @@
 
     const forgotBtn = document.getElementById("pinForgotBtn");
     if (forgotBtn){
-      forgotBtn.addEventListener("click", () => {
-        const ok = confirm(
+      forgotBtn.addEventListener("click", async () => {
+        const ok = await confirmar(
           "Esto borrará el Maestro cargado y TODOS los registros guardados en este dispositivo que no hayas exportado, y te dejará crear un PIN nuevo. No se puede deshacer.\n\n" +
           "这将清除本设备上已加载的主数据表和所有未导出的记录，且无法撤销。\n\n¿Seguro que quieres continuar?"
-        );
+        , "Sí, borrar y crear PIN / 确认", "Cancelar / 取消");
         if (!ok) return;
-        pinWipeDeviceData();
+        await pinWipeDeviceData();
         showPinScreen("set");
         toast("Datos borrados. Crea tu nuevo PIN / 数据已清除，请设置新PIN码", 4000);
       });
@@ -3480,9 +3815,45 @@
      ============================================================ */
   var DRAFT_KEY = "qaqc_draft";
   var _draftTimer = null, _draftRestaurando = false, _draftAvisoLleno = false;
+  // v3.7.0: el formato pasó de 67 a 52 ítems. Un borrador iniciado con la versión
+  // anterior se convierte a las posiciones nuevas; los 15 ítems retirados se descartan.
+  const FORMATO_ITEMS = 52;
+  const UID_67_A_52 = {"0_0":"0_0","0_1":"0_1","0_2":"0_2","0_3":"0_3","0_4":"0_4","0_5":"0_5","0_6":"0_6","1_0":"1_0","1_1":"1_1","1_2":"1_2","1_4":"1_3","1_5":"1_4","2_0":"2_0","2_1":"2_1","2_2":"2_2","2_3":"2_3","2_4":"2_4","3_1":"3_0","3_3":"3_1","3_4":"3_2","4_0":"4_0","4_1":"4_1","4_2":"4_2","4_3":"4_3","4_4":"4_4","4_5":"4_5","5_1":"5_0","5_2":"5_1","5_7":"5_2","5_11":"5_3","6_0":"6_0","6_1":"6_1","7_0":"7_0","7_1":"7_1","7_2":"7_2","7_3":"7_3","7_4":"7_4","7_5":"7_5","7_6":"7_6","7_7":"7_7","8_0":"8_0","8_1":"8_1","8_2":"8_2","8_3":"8_3","8_4":"8_4","9_1":"9_0","9_2":"9_1","9_3":"9_2","9_4":"9_3","9_5":"9_4","9_6":"9_5","9_7":"9_6"};
+  function convertirBorradorAntiguo(sn){
+    if (sn.fmt === FORMATO_ITEMS) return sn;
+    if ((sn.items || []).length !== 67) return sn;
+    sn.items = sn.items.map(d => { const n = UID_67_A_52[d.uid]; return n ? Object.assign({}, d, {uid: n}) : null; }).filter(Boolean);
+    sn.fmt = FORMATO_ITEMS;
+    return sn;
+  }
+  // Imágenes del borrador en IndexedDB (claves "draft/..."); en localStorage solo la referencia.
+  let _draftMediaHecha = {};
+  async function aliviarBorrador(sn){
+    const pares = [], vivas = {};
+    const poner = (obj, campo, ruta) => {
+      const v = obj && obj[campo];
+      if (esRefMedia(v)){ vivas[v.slice(MEDIA_PREF.length)] = 1; return; }
+      if (!esDataUrl(v)) return;
+      const k = "draft/" + ruta + "/" + v.length + "/" + v.slice(-12).replace(/[^A-Za-z0-9]/g, "");
+      if (!_draftMediaHecha[k]) pares.push([k, v]);
+      vivas[k] = 1;
+      obj[campo] = MEDIA_PREF + k;
+    };
+    sn.items.forEach(x => poner(x, "photo", "i" + x.uid));
+    Object.keys(sn.sigs || {}).forEach(k => { poner(sn.sigs[k], "dataUrl", "s" + k); poner(sn.sigs[k], "photo", "f" + k); });
+    await mediaPutMany(pares);
+    pares.forEach(([k]) => { _draftMediaHecha[k] = 1; });
+    return vivas;
+  }
+  async function limpiarMediaBorrador(vivas){
+    const keys = await mediaKeys(); if (!keys) return;
+    const fuera = keys.filter(k => String(k).indexOf("draft/") === 0 && !(vivas && vivas[k]));
+    fuera.forEach(k => { delete _draftMediaHecha[k]; });
+    await mediaDelMany(fuera);
+  }
   function borradorSnapshot(){
     return {
-      v: APP_VERSION, savedAt: nowStamp(),
+      v: APP_VERSION, fmt: FORMATO_ITEMS, savedAt: nowStamp(),
       header: Object.assign({}, headerState),
       items: itemState.map(x => ({uid:x.uid, status: x.locked ? (x.prevStatus || "") : x.status, obs:x.obs, photo:x.photo,
         steps:x.steps||0, stepsRef:x.stepsRef||"", stepsDudoso:!!x.stepsDudoso, stepsManual:!!x.stepsManual,
@@ -3499,16 +3870,26 @@
       || Object.keys(sn.sigs).some(k => firmaValida(sn.sigs[k]) || (sn.sigs[k] && sn.sigs[k].photo))
       || !!(sn.ref && sn.ref.activo);
   }
+  let _draftCadena = Promise.resolve();
   function guardarBorrador(){
-    if (_draftRestaurando) return;
+    if (_draftRestaurando) return Promise.resolve();
     clearTimeout(_draftTimer); _draftTimer = null;
-    try{
-      const sn = borradorSnapshot();
-      if (!borradorTieneDatos(sn)){ localStorage.removeItem(DRAFT_KEY); return; }
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(sn));
-    }catch(e){
-      if (!_draftAvisoLleno){ _draftAvisoLleno = true; toast("Memoria llena: el borrador no se pudo guardar. Exporta y limpia registros / 存储已满", 5000); }
-    }
+    let sn;
+    try{ sn = borradorSnapshot(); }catch(e){ return Promise.resolve(); }
+    // en cola: dos guardados seguidos no se pisan
+    _draftCadena = _draftCadena.then(async () => {
+      try{
+        if (!borradorTieneDatos(sn)){ localStorage.removeItem(DRAFT_KEY); limpiarMediaBorrador({}).catch(() => {}); return; }
+        let vivas = null;
+        try{ vivas = await aliviarBorrador(sn); }catch(e){ vivas = null; }   // sin IndexedDB: como antes
+        localStorage.setItem(DRAFT_KEY, JSON.stringify(sn));
+        _draftAvisoLleno = false;
+        if (vivas) limpiarMediaBorrador(vivas).catch(() => {});
+      }catch(e){
+        if (!_draftAvisoLleno){ _draftAvisoLleno = true; toast("Memoria llena: el borrador no se pudo guardar. Exporta y limpia registros / 存储已满", 5000); }
+      }
+    });
+    return _draftCadena;
   }
   function programarBorrador(){
     if (_draftRestaurando) return;
@@ -3518,11 +3899,21 @@
   function borrarBorrador(){
     clearTimeout(_draftTimer); _draftTimer = null;
     try{ localStorage.removeItem(DRAFT_KEY); }catch(e){}
+    _draftCadena = _draftCadena.then(() => limpiarMediaBorrador({})).catch(() => {});
   }
-  function restaurarBorrador(){
+  async function restaurarBorrador(){
     let sn = null;
     try{ sn = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); }catch(e){ sn = null; }
     if (!sn || !sn.items || !sn.header) return false;
+    sn = convertirBorradorAntiguo(sn);
+    // v3.7.0: trae de vuelta las imágenes guardadas en IndexedDB
+    try{
+      const tareas = [];
+      const traer = (obj, campo) => { const v = obj && obj[campo]; if (esRefMedia(v)) tareas.push(mediaGet(v.slice(MEDIA_PREF.length)).then(d => { obj[campo] = d || ""; })); };
+      sn.items.forEach(x => traer(x, "photo"));
+      Object.keys(sn.sigs || {}).forEach(k => { traer(sn.sigs[k], "dataUrl"); traer(sn.sigs[k], "photo"); });
+      await Promise.all(tareas);
+    }catch(e){}
     _draftRestaurando = true;
     try{
       // 1) ítems (antes que el encabezado: la Subfase Recuperación vuelve a bloquear lo suyo)
@@ -3601,8 +3992,8 @@
     toast("Se recuperó la inspección en curso (guardada " + (sn.savedAt || "") + ") / 已恢复未完成的检查", 5000);
     return true;
   }
-  function initBorrador(){
-    restaurarBorrador();
+  async function initBorrador(){
+    try{ await restaurarBorrador(); }catch(e){ console.warn(e); }
     const vista = document.getElementById("view-nuevo");
     ["input","change","click"].forEach(ev => vista.addEventListener(ev, programarBorrador, true));
     // al salir de la app (p. ej. iOS abre la cámara) se guarda de inmediato
@@ -3687,6 +4078,10 @@
   updateMaestroBadges();
   renderMaestroPreview();
   renderArchive();
+  // v3.7.0: los registros guardados con versiones anteriores pasan sus fotos a IndexedDB
+  migrarMediaAntigua().then(m => {
+    if (m){ renderArchive(); toast("Fotos reorganizadas: ahora caben muchos más registros en el teléfono / 照片已整理，可保存更多记录", 5000); }
+  }).catch(e => console.warn("Migración de fotos:", e));
 
   /* ============================================================
      Versión visible y aviso de actualización.
@@ -3700,7 +4095,7 @@
      ============================================================ */
   (function versionAndUpdates(){
     const sub = document.querySelector(".brand .sub");
-    if (sub && sub.textContent.indexOf("App v") === -1) sub.textContent += " · App v" + APP_VERSION;
+    if (sub && sub.textContent.indexOf("App v") === -1) sub.textContent += " · App v" + APP_VERSION + " · " + origenApp();
 
     if (!("serviceWorker" in navigator)) return;
     const hadController = !!navigator.serviceWorker.controller;
@@ -3717,17 +4112,34 @@
       bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:9999;background:var(--accent,#F2701D);color:var(--accent-ink,#2A1200);padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;box-shadow:0 -4px 14px rgba(0,0,0,.35)";
       bar.innerHTML = '<span>Nueva versión de la app disponible<br><span style="font-weight:500">新版本可用，请更新</span></span>'
         + '<button type="button" style="flex:none;border:0;border-radius:8px;padding:10px 14px;background:var(--paper,#0F1923);color:#fff;font-weight:700">Actualizar / 更新</button>';
-      bar.querySelector("button").addEventListener("click", () => {
-        if (formHasData() && !confirm("Tienes un formulario sin guardar. Si actualizas ahora se perderá. ¿Actualizar de todas formas?\n\n有未提交的表单，现在更新会丢失。仍要更新吗？")) return;
+      bar.querySelector("button").addEventListener("click", async () => {
+        // v3.7.0: el borrador se guarda antes de recargar, así que lo diligenciado se recupera al volver
+        try{ await guardarBorrador(); }catch(e){}
+        if (formHasData() && !(await confirmar("Tienes un formulario sin guardar. Queda guardado como borrador y se recupera al abrir la nueva versión. ¿Actualizar ahora?\n\n有未提交的表单，已保存为草稿，更新后可恢复。现在更新吗？", "Actualizar / 更新", "Más tarde / 稍后"))) return;
         location.reload();
       });
       document.body.appendChild(bar);
     }
 
+    // v3.6.3: la actualización ya no depende de que el inspector toque nada.
+    // Si el formulario está vacío (acaba de abrir la app), se recarga sola y queda en la
+    // versión nueva. Si ya hay algo diligenciado, NO se toca: se muestra la franja para
+    // que decida él y no se pierda el trabajo.
+    let yaRecargado = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      // En la primera instalación no hay versión anterior: no se avisa nada.
-      if (hadController) showUpdateBanner();
+      if (!hadController) return;            // primera instalación: no hay nada que avisar
+      if (yaRecargado) return;
+      if (formHasData()){ showUpdateBanner(); return; }
+      yaRecargado = true;
+      try{ sessionStorage.setItem("qaqc_autoupdate", "1"); }catch(e){}
+      location.reload();
     });
+    try{
+      if (sessionStorage.getItem("qaqc_autoupdate")){
+        sessionStorage.removeItem("qaqc_autoupdate");
+        setTimeout(() => toast("App actualizada a la versión " + APP_VERSION + " / 应用已更新", 4000), 600);
+      }
+    }catch(e){}
     navigator.serviceWorker.ready.then(reg => {
       const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
       check();
