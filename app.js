@@ -8,7 +8,7 @@
      este número Y el CACHE_NAME de sw.js -- así cada registro queda marcado con la
      versión con la que se capturó, y los celulares con una versión vieja reciben
      el aviso de actualización. Formato: mayor.menor.corrección */
-  const APP_VERSION = "3.7.0";
+  const APP_VERSION = "3.7.1";
 
   const GRUPOS = window.__QAQC_GRUPOS__;                 // [{es,zh,items:[{es,zh},...],nota?}, ...]
   const MASTER_DEFAULT = window.__QAQC_MASTER_DEFAULT__;  // {PANELES:[...], ...}
@@ -1717,6 +1717,14 @@
   // v3.5.1: una firma solo es válida si la imagen tiene contenido. Un lienzo sin tamaño
   // (preparado mientras estaba oculto) produce "data:," -- eso NO es una firma.
   function firmaValida(sd){ return !!(sd && sd.dataUrl && (sd.dataUrl.length > 100 || esRefMedia(sd.dataUrl))); }   // v3.7.0: o referencia a IndexedDB
+  // v3.7.1: la firma del líder solo está completa con su foto de presencia (regla del proceso QA/QC).
+  function firmaCompleta(key, sd){ return firmaValida(sd) && (key !== "supervisor" || !!(sd && sd.photo)); }
+  // Qué falta en un registro guardado: dentro de la ventana del turno se exige firma + foto del líder
+  // (se puede completar); fuera de la ventana solo se mira la firma, para no marcar registros antiguos.
+  function firmaFaltante(s, rec){
+    const sd = (rec.signatures || {})[s.key] || {};
+    return canCompleteSignatures(rec) ? !firmaCompleta(s.key, sd) : !firmaValida(sd);
+  }
   function buildSignatures(){
     const wrap = document.getElementById("sigGrid");
     wrap.innerHTML = SIGNERS.map(s => `
@@ -1945,7 +1953,8 @@
     (recs || getRecords()).forEach(r => camposMedia(r, (obj, campo) => { const v = obj[campo]; if (esRefMedia(v)) vivas[v.slice(MEDIA_PREF.length)] = 1; }));
     const keys = await mediaKeys();
     if (!keys) return;
-    await mediaDelMany(keys.filter(k => !vivas[k] && String(k).indexOf("draft/") !== 0));
+    // v3.7.1: tampoco se toca la foto de la ventana "Completar firmas" en curso (clave csig/)
+    await mediaDelMany(keys.filter(k => !vivas[k] && !/^(draft|csig)\//.test(String(k))));
   }
   // Guarda la lista completa de registros: primero las imágenes en IndexedDB, después el texto.
   // Devuelve true si quedó guardado. Si IndexedDB falla, guarda como antes (todo en localStorage).
@@ -2050,9 +2059,9 @@
     }).join("");
     // v3.2: la firma del operador es opcional -- no cuenta como "pendiente" ni vence,
     // pero si la ventana del turno sigue abierta se puede agregar desde "Completar firmas".
-    const unsignedSigners = SIGNERS.filter(s => !firmaValida(rec.signatures[s.key]));   // v3.5.1
-    const pendingSigners = unsignedSigners.filter(s => !s.optional);
     const sigWindowOpen = canCompleteSignatures(rec);
+    const unsignedSigners = SIGNERS.filter(s => firmaFaltante(s, rec));   // v3.7.1: líder sin foto = pendiente
+    const pendingSigners = unsignedSigners.filter(s => !s.optional);
     const sigStrip = SIGNERS.map(s => {
       const sd = rec.signatures[s.key] || {};
       const img = firmaValida(sd) ? `<img src="${srcMedia(sd.dataUrl)}"${attrMedia(sd.dataUrl)}>`
@@ -2190,6 +2199,24 @@
       return;
     }
 
+    // v3.7.1: la firma del inspector es obligatoria para guardar (antes quedaba "pendiente" y se podía
+    // guardar sin ella). La del líder puede completarse después, pero si se firma aquí va con su foto.
+    {
+      const irA = key => () => { const c = document.querySelector('#sigGrid [data-signer="' + key + '"]'); if (c) c.scrollIntoView({behavior:"smooth", block:"center"}); };
+      if (!firmaValida(sigState.inspector)){
+        showBlockingAlert("⚠ FALTA LA FIRMA DEL INSPECTOR / 缺少检查员签名",
+          '<div style="font-size:13px;margin-bottom:8px">El registro <b>no se guarda sin la firma del inspector</b>. Firme en «Firma Inspector» y toque <b>Confirmar</b>; después vuelva a tocar <b>Guardar registro</b>.</div>'
+          + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">没有检查员签名不能保存。请签名并点击“确认”，然后再保存。</div>', irA("inspector"));
+        return;
+      }
+      if (firmaValida(sigState.supervisor) && !sigState.supervisor.photo){
+        showBlockingAlert("⚠ FALTA LA FOTO DE PRESENCIA DEL LÍDER / 缺少主管在场照片",
+          '<div style="font-size:13px;margin-bottom:8px">La firma del líder <b>va siempre con su foto de presencia</b>. Toque <b>«📷 Foto de presencia»</b> en la tarjeta del supervisor.</div>'
+          + '<div style="font-size:13px;margin-bottom:8px">Si el líder no está, toque <b>Limpiar</b> en su firma y guarde: podrá completar firma y foto en <b>Archivo</b> hasta el fin del turno.</div>'
+          + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">主管签名必须附在场照片。主管不在时可先清除签名保存，班次结束前在“已保存”中补签并拍照。</div>', irA("supervisor"));
+        return;
+      }
+    }
     // v3.7.0: distancia del nicho eléctrico mayor que el estándar (70 m) marcada como Cumple
     {
       const fuera = itemState.find(s => s.status === "Cumple" && excedeMax(s) != null);
@@ -2235,7 +2262,7 @@
     // v3.5.3: si falta la firma del supervisor y el turno elegido ya terminó, avisar ANTES de guardar:
     // después de guardar ya no se podría completar (la firma queda "vencida").
     {
-      const faltan = SIGNERS.filter(s => !s.optional && !firmaValida(sigState[s.key]));
+      const faltan = SIGNERS.filter(s => !s.optional && !firmaCompleta(s.key, sigState[s.key]));   // v3.7.1
       const winNow = shiftWindowForRecord(headerState);
       if (faltan.length && winNow && new Date() > winNow.end){
         const seguir = await preguntar("⚠ EL TURNO YA TERMINÓ / 班次已结束",
@@ -2273,7 +2300,7 @@
     }
     _guardadoOK = true;
     // v3.2: la firma del supervisor/líder puede completarse después, dentro del turno (día/noche).
-    const supPend = SIGNERS.filter(s => !s.optional && !firmaValida(rec.signatures[s.key]));   // v3.5.1
+    const supPend = SIGNERS.filter(s => !s.optional && !firmaCompleta(s.key, rec.signatures[s.key]));   // v3.7.1: firma + foto del líder
     const win = shiftWindowForRecord(rec.header);
     if (supPend.length && win && new Date() <= win.end){
       // v3.7.0: ofrecer la firma de una vez (antes había que buscar el botón en Archivo)
@@ -2337,7 +2364,7 @@
       toast("El turno de este registro ya terminó -- no se puede firmar fuera de su ventana de tiempo / 该记录所属班次已结束，无法在时间窗口外签名", 4000);
       return;
     }
-    const pending = SIGNERS.filter(s => !firmaValida(rec.signatures[s.key]));   // v3.5.1
+    const pending = SIGNERS.filter(s => !firmaCompleta(s.key, rec.signatures[s.key]));   // v3.7.1: líder sin foto también
     if (!pending.length){ toast("Este registro ya tiene todas las firmas / 该记录已完成全部签名"); return; }
 
     completeSigRecordId = rec.id;
@@ -2386,30 +2413,46 @@
         const photoImg  = card.querySelector('[data-role="photoimg"]');
         const pintar = () => {
           completeSigState[s.key].photo = fotoModal;
-          if (fotoModal){ photoImg.src = fotoModal; photoWrap.hidden = false; photoBtn.textContent = "📷 Cambiar foto / 重新拍摄"; }
+          if (fotoModal){
+            photoImg.src = esRefMedia(fotoModal) ? "" : fotoModal;
+            if (esRefMedia(fotoModal)) mediaGet(fotoModal.slice(MEDIA_PREF.length)).then(d => { if (d) photoImg.src = d; });
+            photoWrap.hidden = false; photoBtn.textContent = "📷 Cambiar foto / 重新拍摄";
+          }
           else { photoImg.src = ""; photoWrap.hidden = true; photoBtn.textContent = "📷 Foto de presencia / 拍摄在场照片"; }
         };
         fotoModal = prev.photo || "";
+        // v3.7.1: el líder ya firmó pero falta su foto: se conserva la firma y solo se pide la foto
+        if (firmaValida(prev)){
+          completeSigState[s.key] = {name: prev.name || rec.header[s.nameField] || "", dataUrl: prev.dataUrl, ts: prev.ts || ""};
+          const st0 = card.querySelector('[data-role="sigstatus"]');
+          st0.textContent = "Firma ya registrada " + (prev.ts || "") + " · falta la foto de presencia / 已签名，缺少在场照片"; st0.classList.add("done");
+        }
         pintar();
         card._pintarFoto = pintar;
-        photoBtn.addEventListener("click", () => photoInp.click());
+        card._setFoto = url => { fotoModal = url || ""; pintar(); };
+        photoBtn.addEventListener("click", () => {
+          guardarEstadoFirmas();          // v3.7.1: antes de abrir la cámara (iOS puede recargar la app)
+          photoInp.click();
+        });
         photoInp.addEventListener("change", async () => {
           if (!photoInp.files || !photoInp.files[0]) return;
           try {
             fotoModal = await compressImage(photoInp.files[0], 600, 0.72);
             pintar();
+            guardarEstadoFirmas();
             toast("Foto de presencia guardada / 在场照片已保存");
           } catch(e){ toast("No se pudo procesar la foto / 无法处理照片"); }
           photoInp.value = "";
         });
         card.querySelector('[data-role="photoclear"]').addEventListener("click", () => {
-          fotoModal = ""; pintar(); toast("Foto eliminada / 照片已删除");
+          fotoModal = ""; pintar(); guardarEstadoFirmas(); toast("Foto eliminada / 照片已删除");
         });
       }
 
       card.querySelector('[data-role="clear"]').addEventListener("click", () => {
         clearPad(canvas); completeSigState[s.key] = {name:"", dataUrl:"", ts:""};
         if (card._pintarFoto) card._pintarFoto();   // v3.5.2: limpiar la firma no borra la foto
+        guardarEstadoFirmas();   // v3.7.1
         const st = card.querySelector('[data-role="sigstatus"]');
         st.textContent = "Sin firmar / 未签名"; st.classList.remove("done");
       });
@@ -2422,6 +2465,7 @@
           ts: nowStamp()
         };
         if (card._pintarFoto) card._pintarFoto();   // v3.5.2: conservar la foto de presencia
+        guardarEstadoFirmas();   // v3.7.1: cada firma confirmada queda a salvo de una recarga
         const st = card.querySelector('[data-role="sigstatus"]');
         st.textContent = "Firmado " + completeSigState[s.key].ts; st.classList.add("done");
         toast(s.es + " confirmada");
@@ -2573,14 +2617,119 @@
     document.getElementById("sigModalBody").innerHTML = "";
     completeSigState = {};
     completeSigRecordId = null;
+    borrarEstadoFirmas();   // v3.7.1: cerrar/cancelar o guardar descarta lo pendiente de la ventana
   }
 
-  document.getElementById("sigModalClose").addEventListener("click", closeCompleteSignaturesModal);
-  document.getElementById("sigModalCancel").addEventListener("click", closeCompleteSignaturesModal);
-  document.getElementById("sigModalBackdrop").addEventListener("click", (e) => {
-    if (e.target.id === "sigModalBackdrop") closeCompleteSignaturesModal();
-  });
+  /* ============================================================
+     v3.7.1 · La ventana "Completar firmas" sobrevive a la recarga
+     En iPhone, abrir la cámara (foto de presencia) puede hacer que iOS
+     libere la app; al volver se recargaba y se perdían las firmas ya
+     dibujadas y la foto (caso 04-dic, registros Nemesis y Athenea).
+     Ahora cada paso se guarda (firmas en localStorage, foto en IndexedDB)
+     y al abrir la app la ventana se reabre con lo que ya se había hecho.
+     ============================================================ */
+  const CSIG_KEY = "qaqc_csig";
+  let _csigFotoGuardada = "";   // la foto que ya está en IndexedDB: su referencia se escribe al instante
+  function guardarEstadoFirmas(){
+    if (!completeSigRecordId) return;
+    // sin firma nueva ni foto no hay nada que proteger (si no, la ventana se reabría vacía al volver)
+    const hayTrabajo = Object.keys(completeSigState).some(k => { const d = completeSigState[k] || {}; return esDataUrl(d.dataUrl) || esDataUrl(d.photo); });
+    if (!hayTrabajo){ try{ localStorage.removeItem(CSIG_KEY); }catch(e){} return; }
+    try{
+      const sigs = {}; let foto = "";
+      Object.keys(completeSigState).forEach(k => {
+        const d = completeSigState[k] || {};
+        sigs[k] = {name: d.name || "", dataUrl: d.dataUrl || "", ts: d.ts || ""};
+        if (k === "supervisor" && d.photo) foto = d.photo;
+      });
+      // Si la foto ya se guardó, la referencia va de una vez: al recargar (pagehide) no hay tiempo
+      // para esperar a IndexedDB, y antes la foto quedaba vacía en el estado.
+      const yaGuardada = esDataUrl(foto) && foto === _csigFotoGuardada;
+      const estado = {id: completeSigRecordId, guardado: nowStamp(), sigs, foto: yaGuardada ? MEDIA_PREF + "csig/foto" : (esDataUrl(foto) ? "" : foto)};
+      localStorage.setItem(CSIG_KEY, JSON.stringify(estado));
+      if (!foto){ _csigFotoGuardada = ""; mediaDelMany(["csig/foto"]).catch(() => {}); }   // foto quitada: que no vuelva al restaurar
+      if (esDataUrl(foto) && !yaGuardada){
+        mediaPutMany([["csig/foto", foto]]).then(() => {
+          _csigFotoGuardada = foto;
+          estado.foto = MEDIA_PREF + "csig/foto";
+          try{ localStorage.setItem(CSIG_KEY, JSON.stringify(estado)); }catch(e){}
+        }).catch(() => {
+          estado.foto = foto;   // sin IndexedDB: va completa
+          try{ localStorage.setItem(CSIG_KEY, JSON.stringify(estado)); }catch(e){}
+        });
+      }
+    }catch(e){ console.warn("No se pudo guardar la ventana de firmas:", e); }
+  }
+  function borrarEstadoFirmas(){
+    _csigFotoGuardada = "";
+    try{ localStorage.removeItem(CSIG_KEY); }catch(e){}
+    mediaDelMany(["csig/foto"]).catch(() => {});
+  }
+  async function restaurarEstadoFirmas(){
+    let st = null;
+    try{ st = JSON.parse(localStorage.getItem(CSIG_KEY) || "null"); }catch(e){ st = null; }
+    if (!st || !st.id) return false;
+    const rec = getRecords().find(r => r.id === st.id);
+    if (!rec || !canCompleteSignatures(rec)){ borrarEstadoFirmas(); return false; }
+    if (!SIGNERS.some(s => !firmaCompleta(s.key, rec.signatures[s.key]))){ borrarEstadoFirmas(); return false; }
+    setLocalTab("archivo");
+    openCompleteSignaturesModal(rec);
+    let foto = st.foto || "";
+    // si la app murió mientras se escribía la foto, el estado puede no apuntarla: se busca igual
+    if (!foto) foto = MEDIA_PREF + "csig/foto";
+    if (esRefMedia(foto)){ foto = await mediaGet(foto.slice(MEDIA_PREF.length)) || ""; _csigFotoGuardada = foto; }
+    const body = document.getElementById("sigModalBody");
+    Object.keys(st.sigs || {}).forEach(k => {
+      const d = st.sigs[k]; const card = body.querySelector('[data-signer="' + k + '"]');
+      if (!card || !d || !d.dataUrl || esRefMedia(d.dataUrl)) return;
+      completeSigState[k] = {name: d.name, dataUrl: d.dataUrl, ts: d.ts};
+      const canvas = card.querySelector("canvas");
+      const img = new Image();
+      img.onload = () => requestAnimationFrame(() => {
+        if (!canvas.width || !canvas.height) fitPadNow(canvas);
+        const r = canvas.getBoundingClientRect();
+        canvas.getContext("2d").drawImage(img, 0, 0, r.width || canvas.width, r.height || canvas.height);
+        canvas.dataset.blank = "false";
+      });
+      img.src = d.dataUrl;
+      const s2 = card.querySelector('[data-role="sigstatus"]'); s2.textContent = "Firmado " + (d.ts || ""); s2.classList.add("done");
+    });
+    const sup = body.querySelector('[data-signer="supervisor"]');
+    if (foto && sup && sup._setFoto) sup._setFoto(foto);
+    guardarEstadoFirmas();
+    toast("Se recuperó la firma en curso. Revise y toque Guardar / 已恢复未完成的签名", 6000);
+    return true;
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") guardarEstadoFirmas(); });
+  window.addEventListener("pagehide", guardarEstadoFirmas);
+
+  // v3.7.1: tocar fuera de la ventana ya no la cierra, y cerrar con X/Cancelar pregunta si hay
+  // firmas o foto sin guardar (antes un toque accidental descartaba lo trabajado).
+  async function cerrarFirmasConfirmando(){
+    const hay = Object.keys(completeSigState).some(k => { const d = completeSigState[k] || {}; return (esDataUrl(d.dataUrl)) || esDataUrl(d.photo); });
+    if (hay && !(await preguntar("¿DESCARTAR LO NO GUARDADO? / 放弃未保存内容？",
+        '<div style="font-size:13px">Hay firmas o foto de presencia que todavía no se han guardado en el registro.</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD);margin-top:6px">有尚未保存的签名或照片。</div>',
+        "Volver a la ventana / 返回", "Descartar / 放弃"))) { closeCompleteSignaturesModal(); return; }
+    if (!hay) closeCompleteSignaturesModal();
+  }
+  document.getElementById("sigModalClose").addEventListener("click", cerrarFirmasConfirmando);
+  document.getElementById("sigModalCancel").addEventListener("click", cerrarFirmasConfirmando);
   document.getElementById("sigModalSave").addEventListener("click", async () => {
+    // v3.7.1: la firma del líder va siempre con su foto de presencia; y una foto sin firma no se guarda sola
+    const sup = completeSigState.supervisor;
+    if (sup && firmaValida(sup) && !sup.photo){
+      showBlockingAlert("⚠ FALTA LA FOTO DE PRESENCIA DEL LÍDER / 缺少主管在场照片",
+        '<div style="font-size:13px;margin-bottom:8px">La firma del líder <b>se guarda junto con su foto de presencia</b>. Toque <b>«📷 Foto de presencia»</b> y después <b>Guardar</b>.</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">主管签名必须与在场照片一起保存。</div>');
+      return;
+    }
+    if (sup && sup.photo && !firmaValida(sup)){
+      showBlockingAlert("⚠ FALTA LA FIRMA DEL LÍDER / 缺少主管签名",
+        '<div style="font-size:13px;margin-bottom:8px">Hay foto de presencia pero <b>falta la firma del líder</b>. Que firme y toque <b>Confirmar</b>; después <b>Guardar</b>.</div>'
+        + '<div style="font-size:12px;color:var(--ink-soft,#93A2AD)">已有在场照片，但缺少主管签名。</div>');
+      return;
+    }
     const newlySigned = Object.keys(completeSigState).filter(k => firmaValida(completeSigState[k]));   // v3.5.1
     if (!newlySigned.length){ toast("No hay firmas nuevas para guardar / 没有新的签名可保存"); return; }
     const recs = getRecords();
@@ -3192,14 +3341,14 @@
     y += 38;
     // v3.7.0: si falta una firma obligatoria, el PDF dice dónde y hasta cuándo se completa
     {
-      const faltan = SIGNERS.filter(s => !s.optional && !firmaValida(rec.signatures[s.key] || {}));
+      const faltan = SIGNERS.filter(s => !s.optional && firmaFaltante(s, rec));   // v3.7.1
       if (faltan.length){
         const w = shiftWindowForRecord(rec.header);
         const hasta = w ? (String(w.end.getDate()).padStart(2,"0") + "/" + String(w.end.getMonth()+1).padStart(2,"0") + " " + String(w.end.getHours()).padStart(2,"0") + ":" + String(w.end.getMinutes()).padStart(2,"0")) : "";
         ensureSpace(10);
         setEs(7.4, "italic"); doc.setTextColor(180,90,40);
         // (no empieza con la palabra "Firma": el agente de la BD ubica las columnas de firma por esa palabra)
-        doc.text("Pendiente: " + faltan.map(s => s.es.replace(/^Firma /, "firma del ")).join(", ") + ". Se completa en la app, Archivo > Completar firmas" + (hasta ? ", hasta " + hasta + " (fin del turno)." : "."), M, y);
+        doc.text("Pendiente: " + faltan.map(s => firmaValida(rec.signatures[s.key] || {}) ? "foto de presencia del " + s.es.replace(/^Firma /, "") : s.es.replace(/^Firma /, "firma del ")).join(", ") + ". Se completa en la app, Archivo > Completar firmas" + (hasta ? ", hasta " + hasta + " (fin del turno)." : "."), M, y);
         y += 6;
       }
     }
@@ -4081,7 +4230,8 @@
   // v3.7.0: los registros guardados con versiones anteriores pasan sus fotos a IndexedDB
   migrarMediaAntigua().then(m => {
     if (m){ renderArchive(); toast("Fotos reorganizadas: ahora caben muchos más registros en el teléfono / 照片已整理，可保存更多记录", 5000); }
-  }).catch(e => console.warn("Migración de fotos:", e));
+  }).catch(e => console.warn("Migración de fotos:", e))
+    .then(() => restaurarEstadoFirmas()).catch(e => console.warn("Ventana de firmas:", e));   // v3.7.1
 
   /* ============================================================
      Versión visible y aviso de actualización.
